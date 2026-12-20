@@ -9,11 +9,14 @@ GH_MIRROR="${GH_MIRROR:-}"
 LOCAL_TARBALL="${LOCAL_TARBALL:-}"
 SKIP_NGINX="${SKIP_NGINX:-0}"
 FORCE_NGINX="${FORCE_NGINX:-0}"
+USE_DOCKER="${USE_DOCKER:-0}"
+NGINX_IMAGE="${NGINX_IMAGE:-nginx:alpine}"
+CONTAINER_NAME="${CONTAINER_NAME:-china-ex-city}"
 UNINSTALL=0
 
 usage() {
   cat <<'EOF'
-china-ex-city 一键安装 / 更新脚本（下载 GitHub Release 静态产物并配置 Nginx）
+china-ex-city 一键安装 / 更新脚本（下载 GitHub Release 静态产物并配置 Nginx 或 Docker）
 
 用法:
   install.sh [选项]
@@ -24,16 +27,20 @@ china-ex-city 一键安装 / 更新脚本（下载 GitHub Release 静态产物�
   -t, --tag <标签>       指定 Release 标签（默认: latest）
       --mirror <前缀>    GitHub 下载镜像前缀（如: https://gh-proxy.com/）
       --tarball <文件>   使用本地已下载的 china-ex-city-dist.tar.gz 离线安装
+      --docker           使用 Docker 运行 nginx:alpine 容器托管（免装宿主机 Nginx）
+      --image <镜像>     配合 --docker 指定镜像（默认: nginx:alpine）
+      --name <容器名>    配合 --docker 指定容器名（默认: china-ex-city）
       --no-nginx         仅部署静态文件到 <路径>/dist，不安装或修改 Nginx
       --force-nginx      覆盖已存在的 china-ex-city Nginx 站点配置
-      --uninstall        卸载安装目录及本脚本创建的 Nginx 配置
+      --uninstall        卸载安装目录及本脚本创建的 Nginx 配置 / 容器
   -h, --help             显示帮助信息
 
 环境变量:
-  INSTALL_DIR, PORT, RELEASE_TAG, GH_MIRROR, LOCAL_TARBALL, SKIP_NGINX, FORCE_NGINX
+  INSTALL_DIR, PORT, RELEASE_TAG, GH_MIRROR, LOCAL_TARBALL, SKIP_NGINX, FORCE_NGINX, USE_DOCKER, NGINX_IMAGE, CONTAINER_NAME
 
 示例:
   curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh | bash -s -- --docker -p 9000
   curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh | bash -s -- -p 9000
   bash deploy/install.sh --tarball /tmp/china-ex-city-dist.tar.gz
 EOF
@@ -77,6 +84,20 @@ while [ "$#" -gt 0 ]; do
     --tarball)
       [ "$#" -ge 2 ] || die "$1 需要一个文件路径参数"
       LOCAL_TARBALL="$2"
+      shift 2
+      ;;
+    --docker)
+      USE_DOCKER=1
+      shift
+      ;;
+    --image)
+      [ "$#" -ge 2 ] || die "$1 需要一个镜像参数"
+      NGINX_IMAGE="$2"
+      shift 2
+      ;;
+    --name)
+      [ "$#" -ge 2 ] || die "$1 需要一个容器名参数"
+      CONTAINER_NAME="$2"
       shift 2
       ;;
     --no-nginx)
@@ -135,6 +156,14 @@ run_root() {
   fi
 }
 
+run_docker() {
+  if [ "$(id -u)" -eq 0 ] || docker info >/dev/null 2>&1; then
+    docker "$@"
+  else
+    run_root docker "$@"
+  fi
+}
+
 reload_nginx() {
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     if run_root systemctl is-active --quiet nginx; then
@@ -164,8 +193,8 @@ verify_sha256() {
 install_nginx_pkg() {
   info "未检测到 Nginx，正在自动安装..."
   if command -v apt-get >/dev/null 2>&1; then
-    run_root apt-get update
-    run_root apt-get install -y nginx
+    run_root apt-get update || warn "部分第三方 APT 源更新失败，继续尝试安装 nginx..."
+    run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y nginx
   elif command -v dnf >/dev/null 2>&1; then
     run_root dnf install -y nginx
   elif command -v yum >/dev/null 2>&1; then
@@ -178,12 +207,14 @@ install_nginx_pkg() {
 }
 
 print_nginx_snippet() {
+  local listen_port="${1:-$PORT}"
+  local doc_root="${2:-${INSTALL_DIR}/dist}"
   cat <<NGINX
 server {
-    listen ${PORT};
+    listen ${listen_port};
     server_name _;
 
-    root ${INSTALL_DIR}/dist;
+    root ${doc_root};
     index index.html;
 
     gzip on;
@@ -215,6 +246,17 @@ NGINX
 # 卸载模式
 if [ "$UNINSTALL" = "1" ]; then
   info "正在卸载 china-ex-city..."
+  if command -v docker >/dev/null 2>&1; then
+    if [ "$USE_DOCKER" = "1" ]; then
+      if run_docker inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+        run_docker rm -f "$CONTAINER_NAME" >/dev/null
+        info "已移除 Docker 容器 ${CONTAINER_NAME}"
+      fi
+    elif docker info >/dev/null 2>&1 && docker inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+      docker rm -f "$CONTAINER_NAME" >/dev/null
+      info "已移除 Docker 容器 ${CONTAINER_NAME}"
+    fi
+  fi
   NGINX_REMOVED=0
   if [ "$SKIP_NGINX" = "0" ]; then
     for f in \
@@ -296,10 +338,32 @@ fi
 run_root mv "$INSTALL_DIR/dist.new" "$INSTALL_DIR/dist"
 run_root rm -rf "$INSTALL_DIR/dist.old"
 
-# 配置并重载 Nginx
+# 配置并重载 Nginx 或启动 Docker 容器
 NGINX_CONF=""
 ACTIVE_PORT="$PORT"
-if [ "$SKIP_NGINX" = "0" ]; then
+if [ "$USE_DOCKER" = "1" ]; then
+  command -v docker >/dev/null 2>&1 || die "未检测到 docker，请先安装 Docker 或去掉 --docker 使用宿主机 Nginx"
+  DOCKER_CONF="${INSTALL_DIR}/nginx.conf"
+  if [ ! -f "$DOCKER_CONF" ] || [ "$FORCE_NGINX" = "1" ]; then
+    print_nginx_snippet 80 "/srv/china-ex-city/dist" > "$TMP_DIR/china-ex-city.conf"
+    run_root cp "$TMP_DIR/china-ex-city.conf" "$DOCKER_CONF"
+    run_root chmod 644 "$DOCKER_CONF"
+    info "已写入 Docker Nginx 配置: ${DOCKER_CONF}"
+  else
+    info "保留已有 Docker Nginx 配置: ${DOCKER_CONF}（如需覆盖请加 --force-nginx）"
+  fi
+  info "正在启动 Docker 容器 ${CONTAINER_NAME} (${NGINX_IMAGE}) -> 端口 ${PORT}..."
+  run_docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+  run_docker run -d \
+    --name "$CONTAINER_NAME" \
+    --restart unless-stopped \
+    -p "${PORT}:80" \
+    -v "${INSTALL_DIR}:/srv/china-ex-city:ro" \
+    -v "${DOCKER_CONF}:/etc/nginx/conf.d/default.conf:ro" \
+    "$NGINX_IMAGE" >/dev/null
+  NGINX_CONF="$DOCKER_CONF"
+  ACTIVE_PORT="$PORT"
+elif [ "$SKIP_NGINX" = "0" ]; then
   if ! command -v nginx >/dev/null 2>&1; then
     install_nginx_pkg
   fi
@@ -371,15 +435,23 @@ echo "========================================"
 echo " china-ex-city 部署完成"
 echo "========================================"
 echo " 静态目录: ${INSTALL_DIR}/dist"
-if [ "$SKIP_NGINX" = "0" ] && [ -n "$NGINX_CONF" ]; then
+if [ "$USE_DOCKER" = "1" ]; then
+  echo " Docker 容器: ${CONTAINER_NAME} (${NGINX_IMAGE})"
   echo " Nginx 配置: ${NGINX_CONF}"
   echo " 访问地址: http://${HOST_IP}:${ACTIVE_PORT}/"
   echo " 英文版:   http://${HOST_IP}:${ACTIVE_PORT}/en/"
+  echo " 更新命令: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/deploy/install.sh | bash -s -- --docker -p ${ACTIVE_PORT}"
+elif [ "$SKIP_NGINX" = "0" ] && [ -n "$NGINX_CONF" ]; then
+  echo " Nginx 配置: ${NGINX_CONF}"
+  echo " 访问地址: http://${HOST_IP}:${ACTIVE_PORT}/"
+  echo " 英文版:   http://${HOST_IP}:${ACTIVE_PORT}/en/"
+  echo " 更新命令: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/deploy/install.sh | bash"
+else
+  echo " 更新命令: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/deploy/install.sh | bash"
 fi
-echo " 更新命令: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/deploy/install.sh | bash"
 echo ""
 
-if [ "$SKIP_NGINX" = "0" ] && [ -n "$NGINX_CONF" ]; then
+if [ -n "$NGINX_CONF" ] && { [ "$USE_DOCKER" = "1" ] || [ "$SKIP_NGINX" = "0" ]; }; then
   if command -v ufw >/dev/null 2>&1 && run_root ufw status 2>/dev/null | grep -qi 'Status: active'; then
     info "检测到 ufw 已启用，如无法访问请放行端口: sudo ufw allow ${ACTIVE_PORT}/tcp"
   elif command -v firewall-cmd >/dev/null 2>&1 && run_root firewall-cmd --state >/dev/null 2>&1; then
