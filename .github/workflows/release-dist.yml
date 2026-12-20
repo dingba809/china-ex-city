@@ -1,0 +1,80 @@
+name: Build and Release Static Dist
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-dist
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Immich tests
+        run: node tests/immich.test.mjs
+
+      - name: Build static site (zh/en/ja/ko)
+        run: npm run build
+
+      - name: Verify build output and package archive
+        run: |
+          set -euo pipefail
+          test -f dist/index.html
+          test -f dist/en/index.html
+          test -f dist/ja/index.html
+          test -f dist/ko/index.html
+          ! grep -rq '__immich_proxy' dist/
+          tar -czf china-ex-city-dist.tar.gz -C dist .
+          sha256sum china-ex-city-dist.tar.gz > china-ex-city-dist.tar.gz.sha256
+          ls -lh china-ex-city-dist.tar.gz china-ex-city-dist.tar.gz.sha256
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          printf 'Static build of `china-ex-city` (zh/en/ja/ko) from commit `%s`.\n\nExtract `china-ex-city-dist.tar.gz` into your Nginx static root (e.g. `/opt/china-ex-city/dist`).\n' "${SHORT_SHA}" > release-notes.md
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            TITLE="${TAG}"
+          else
+            TAG="latest"
+            TITLE="Latest Build (${SHORT_SHA})"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f "${TAG}" "${GITHUB_SHA}"
+            git push origin "refs/tags/${TAG}" --force
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" china-ex-city-dist.tar.gz china-ex-city-dist.tar.gz.sha256 --clobber
+            gh release edit "${TAG}" --title "${TITLE}" --notes-file release-notes.md --latest
+          else
+            gh release create "${TAG}" china-ex-city-dist.tar.gz china-ex-city-dist.tar.gz.sha256 \
+              --title "${TITLE}" \
+              --notes-file release-notes.md \
+              --latest
+          fi
