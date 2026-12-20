@@ -140,7 +140,8 @@ fi
 if [ -n "$IMMICH_URL" ]; then
   FORCE_NGINX=1
   IMMICH_URL="$(printf '%s' "$IMMICH_URL" | sed -E 's#/+$##; s#/[Aa][Pp][Ii]$##')"
-  if ! [[ "$IMMICH_URL" =~ ^https?://[A-Za-z0-9._:@\[\]-]+(/[A-Za-z0-9._~/-]*)?$ ]]; then
+  IMMICH_URL_RE='^https?://[]A-Za-z0-9._:@[-]+(/[A-Za-z0-9._~/-]*)?$'
+  if ! [[ "$IMMICH_URL" =~ $IMMICH_URL_RE ]]; then
     die "无效的 Immich 地址: ${IMMICH_URL}（需以 http:// 或 https:// 开头，例如 http://192.168.0.248:2283）"
   fi
   IMMICH_UPSTREAM="$IMMICH_URL"
