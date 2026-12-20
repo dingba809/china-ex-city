@@ -56,21 +56,73 @@ export const PRESETS = {
 };
 export const PRESET_NAMES = ['relaxed', 'standard', 'strict'];
 
-export const paramsFor = scheme => Object.keys(PARAMS).filter(k => !PARAMS[k][5] || PARAMS[k][5] === scheme);
-
-export const defaults = scheme => {
-  const out = {};
-  for (const k of paramsFor(scheme)) out[k] = PARAMS[k][0];
-  return { ...out, ...PRESETS[scheme].standard };
+export const PHOTO_PARAMS = {
+  // 照片离散点等级门槛
+  photoLivedDays: [90, 1, 3650, 1, 'classify'],
+  photoShortDays: [15, 1, 365, 1, 'classify', 'zh'],
+  photoStayDays: [2, 1, 60, 1, 'classify'],
+  photoStaySpanMin: [60, 1, 1440, 1, 'classify'],
+  photoStayCount: [5, 1, 1000, 1, 'classify'],
+  photoStopCount: [2, 1, 100, 1, 'classify', 'intl'],
+  photoNoTimeStayCount: [5, 1, 10000, 1, 'classify'],
+  stayLevel: [3, 2, 3, 1, 'classify', 'zh'],
+  flightPassed: [0, 0, 1, 1, 'classify'],
+  // 交通与清洗（照片默认关闭漂移过滤，允许跨城跳跃）
+  flightSpeed: [380, 200, 1000, 10, 'analyze'],
+  flightAltitude: [5600, 0, 12000, 100, 'analyze'],
+  maxAccuracy: [500, 10, 10000, 10, 'analyze'],
+  snapKm: [1.5, 0, 10, 0.1, 'analyze'],
+  drift: [0, 0, 1, 1, 'analyze'],
+  coord: ['wgs84', null, null, null, 'analyze'],
+  timezone: [8, -12, 14, 0.5, 'analyze'],
 };
 
+export const PHOTO_PRESETS = {
+  zh: {
+    relaxed: { photoLivedDays: 60, photoShortDays: 10, photoStayDays: 2, photoStaySpanMin: 30, photoStayCount: 3, photoNoTimeStayCount: 3 },
+    standard: { photoLivedDays: 90, photoShortDays: 15, photoStayDays: 2, photoStaySpanMin: 60, photoStayCount: 5, photoNoTimeStayCount: 5 },
+    strict: { photoLivedDays: 180, photoShortDays: 30, photoStayDays: 3, photoStaySpanMin: 120, photoStayCount: 10, photoNoTimeStayCount: 10 },
+  },
+  intl: {
+    relaxed: { photoLivedDays: 7, photoStayDays: 2, photoStaySpanMin: 30, photoStayCount: 3, photoStopCount: 2, photoNoTimeStayCount: 3 },
+    standard: { photoLivedDays: 15, photoStayDays: 2, photoStaySpanMin: 60, photoStayCount: 5, photoStopCount: 2, photoNoTimeStayCount: 5 },
+    strict: { photoLivedDays: 30, photoStayDays: 3, photoStaySpanMin: 120, photoStayCount: 10, photoStopCount: 3, photoNoTimeStayCount: 10 },
+  },
+};
+
+export const paramTable = (mode = 'track') => (mode === 'photo' ? PHOTO_PARAMS : PARAMS);
+export const presetTable = (mode = 'track') => (mode === 'photo' ? PHOTO_PRESETS : PRESETS);
+
+export const paramsFor = (scheme, mode = 'track') => {
+  const table = paramTable(mode);
+  return Object.keys(table).filter(k => !table[k][5] || table[k][5] === scheme);
+};
+
+export const defaults = (scheme, mode = 'track') => {
+  const table = paramTable(mode);
+  const out = {};
+  for (const k of paramsFor(scheme, mode)) out[k] = table[k][0];
+  return { ...out, ...presetTable(mode)[scheme].standard };
+};
+
+export const withAnalyzeDefaults = p => ({
+  slowSpeed: PARAMS.slowSpeed[0],
+  visitGap: PARAMS.visitGap[0],
+  idleHours: PARAMS.idleHours[0],
+  idleKm: PARAMS.idleKm[0],
+  nightStart: PARAMS.nightStart[0],
+  nightEnd: PARAMS.nightEnd[0],
+  ...p,
+});
+
 // 把用户填的、或从文件导入的参数整理成合法值：未知的键丢掉，数字限制在范围内
-export const sanitizeParams = (scheme, input) => {
-  const out = defaults(scheme);
+export const sanitizeParams = (scheme, input, mode = 'track') => {
+  const table = paramTable(mode);
+  const out = defaults(scheme, mode);
   if (!input || typeof input !== 'object') return out;
-  for (const k of paramsFor(scheme)) {
+  for (const k of paramsFor(scheme, mode)) {
     if (!(k in input)) continue;
-    const [, min, max, step] = PARAMS[k];
+    const [, min, max, step] = table[k];
     if (k === 'coord') {
       if (COORDS.includes(input[k])) out[k] = input[k];
       continue;
@@ -84,21 +136,58 @@ export const sanitizeParams = (scheme, input) => {
 };
 
 // 当前参数属于哪一档：等级门槛与某档完全相同、其余参数都是默认值时为那一档，否则为 custom
-export const presetOf = (scheme, p) => {
-  const base = defaults(scheme);
+export const presetOf = (scheme, p, mode = 'track') => {
+  const base = defaults(scheme, mode);
+  const presets = presetTable(mode);
   return PRESET_NAMES.find(name => {
-    const want = { ...base, ...PRESETS[scheme][name] };
+    const want = { ...base, ...presets[scheme][name] };
     return Object.keys(want).every(k => k === 'stayLevel' || want[k] === p[k]);
   }) ?? 'custom';
 };
 
 /**
  * 按参数给每个城市定等级。
- * @param cities analyze.js 的结果：[{ code, nights: [小时…], days: [分钟…], points, untimed, flight, fwss }]
- * @returns Map<代码, { level, why }>，why 是判定依据（界面据此写说明），level 为 0 的城市不列出
+ * @param cities analyze.js 的结果
+ * @param mode   'track'（连续轨迹，默认）或 'photo'（照片离散 GPS）
+ * @returns Map<代码, { level, why, nights, stay, ... }>，level 为 0 的城市不列出
  */
-export const classify = (scheme, cities, p) => {
+export const classify = (scheme, cities, p, mode = 'track') => {
   const out = new Map();
+  if (mode === 'photo') {
+    for (const c of cities) {
+      const seenDays = c.seenDays ?? 0;
+      const daySpan = c.maxDaySpanMin ?? 0;
+      const inferredNights = c.inferredNights ?? 0;
+      const photos = (c.points ?? 0) + (c.untimed ?? 0);
+      let level = 0, why = null;
+      const set = (lv, w) => { if (lv > level) { level = lv; why = w; } };
+      if (c.points) {
+        if (scheme === 'zh') {
+          if (seenDays >= p.photoLivedDays) set(5, 'photoLived');
+          else if (seenDays >= p.photoShortDays) set(4, 'photoShort');
+          else if (seenDays >= p.photoStayDays) set(p.stayLevel, 'photoDays');
+          else if (daySpan >= p.photoStaySpanMin) set(p.stayLevel, 'photoSpan');
+          else if (c.points >= p.photoStayCount) set(p.stayLevel, 'photoCount');
+          else set(1, 'photoPass');
+        } else {
+          if (seenDays >= p.photoLivedDays) set(5, 'photoLived');
+          else if (inferredNights >= 1 || seenDays >= p.photoStayDays) set(4, 'photoNight');
+          else if (daySpan >= p.photoStaySpanMin || c.points >= p.photoStayCount) set(3, 'photoSpan');
+          else if (c.points >= p.photoStopCount) set(2, 'photoStop');
+          else set(1, 'photoPass');
+        }
+      }
+      if (c.untimed) {
+        if (c.untimed >= p.photoNoTimeStayCount) set(scheme === 'zh' ? p.stayLevel : 3, 'photoUntimedMany');
+        else if (scheme === 'intl' && c.untimed >= p.photoStopCount) set(2, 'photoUntimedSome');
+        else set(1, 'photoUntimedFew');
+      }
+      if (p.flightPassed && c.flight) set(1, 'flight');
+      if (level) out.set(c.code, { level, why, nights: inferredNights, stay: daySpan, seenDays, photos, inferredNights, daySpan });
+    }
+    return out;
+  }
+
   for (const c of cities) {
     const nights = c.nights.filter(h => h >= p.nightHours).length;
     const stay = c.days.reduce((m, d) => Math.max(m, d), 0); // 不用 Math.max(...)：数组很长时会栈溢出

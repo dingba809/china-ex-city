@@ -11,7 +11,7 @@
 //   ZIP（含 KMZ、Google Takeout、Apple 健康、Strava 导出、世界迷雾 Sync 打包）→ 里面的文件逐个识别；有世界迷雾瓦片的按世界迷雾算
 //   gzip（Strava 导出的 .fit.gz / .gpx.gz）→ 解压后识别
 //   FIT → fit.js；XML → GPX / KML / TCX；JSON → json.js；NMEA、IGC、OwnTracks → lines.js；其余按 CSV
-import { CityIndex } from './geo.js';
+import { CityIndex, gcjToWgs, bdToWgs } from './geo.js';
 import { Points, ParseError, parseGpx, parseCsv, sniffText } from './parse.js';
 import { parseFwss, isTileName } from './fwss.js';
 import { openZip, isZip, isGzip, gunzip } from './zip.js';
@@ -20,11 +20,14 @@ import { parseKml, parseTcx } from './xml.js';
 import { parseJson } from './json.js';
 import { looksNmea, parseNmea, looksIgc, parseIgc, looksOwnTracksRec, parseOwnTracksRec } from './lines.js';
 import { analyze } from './analyze.js';
+import { withAnalyzeDefaults } from './rules.js';
 
 let index = null;
 let pts = new Points();
 let fwss = null;
 let files = [];
+let mode = 'track';
+let immichMeta = null; // { serverUrl, strategy, hasTime, assets }
 
 export const _points = () => pts; // 测试用
 
@@ -113,10 +116,42 @@ const readZip = async (blob, name, report, depth) => {
   return { format, points, inner, cities, container: 'zip' };
 };
 
+const buildCityAssetIndex = (assets, cityIndex, p) => {
+  const toWgs = p.coord === 'gcj02' ? gcjToWgs : p.coord === 'bd09' ? bdToWgs : null;
+  const groups = new Map();
+  for (const a of assets) {
+    if (!a?.id || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
+    if (Math.abs(a.lat) < 1e-6 && Math.abs(a.lon) < 1e-6) continue;
+    let x = a.lon, y = a.lat;
+    if (toWgs) [x, y] = toWgs(x, y);
+    const code = cityIndex.lookup(x, y, p.snapKm);
+    if (!code) continue;
+    let list = groups.get(code);
+    if (!list) groups.set(code, list = []);
+    list.push({ id: String(a.id), t: Number.isFinite(a.t) ? a.t : NaN, city: a.city || '', state: a.state || '' });
+  }
+  const out = {};
+  for (const [code, list] of groups) {
+    list.sort((a, b) => (Number.isFinite(b.t) ? b.t : -Infinity) - (Number.isFinite(a.t) ? a.t : -Infinity));
+    out[code] = { assets: list };
+  }
+  return out;
+};
+
 const run = params => {
+  const fullP = withAnalyzeDefaults(params);
   progress('analyze', 0);
-  const res = analyze(pts, index, params, fwss, r => progress('analyze', r));
-  postMessage({ type: 'result', ...res, files });
+  const res = analyze(pts, index, fullP, fwss, r => progress('analyze', r));
+  const payload = { type: 'result', mode, ...res, files };
+  if (immichMeta) {
+    payload.immich = {
+      serverUrl: immichMeta.serverUrl,
+      strategy: immichMeta.strategy,
+      hasTime: immichMeta.hasTime,
+      cityAssets: buildCityAssetIndex(immichMeta.assets, index, fullP),
+    };
+  }
+  postMessage(payload);
 };
 
 onmessage = async ({ data: msg }) => {
@@ -125,10 +160,32 @@ onmessage = async ({ data: msg }) => {
       index = new CityIndex(msg.fine);
       return;
     }
+    if (msg.type === 'immich') {
+      pts = new Points();
+      fwss = new Map();
+      mode = 'photo';
+      const assets = Array.isArray(msg.assets) ? msg.assets : [];
+      immichMeta = {
+        serverUrl: msg.serverUrl || '',
+        strategy: msg.strategy || 'timeline',
+        hasTime: Boolean(msg.hasTime),
+        assets,
+      };
+      files = [{ name: 'Immich', format: 'immich', points: assets.length }];
+      for (const a of assets) {
+        if (!Number.isFinite(a?.lat) || !Number.isFinite(a?.lon)) continue;
+        if (Math.abs(a.lat) < 1e-6 && Math.abs(a.lon) < 1e-6) continue;
+        pts.push(a.lat, a.lon, Number.isFinite(a.t) ? a.t : NaN, NaN, NaN, NaN, 0, 0);
+      }
+      run(msg.params);
+      return;
+    }
     if (msg.type === 'files') {
       pts = new Points();
       fwss = new Map();
       files = [];
+      mode = 'track';
+      immichMeta = null;
       // 直接拖进来的 Sync 文件夹：瓦片文件合在一起按世界迷雾算
       const tiles = msg.files.filter(f => isTileName(f.name));
       const rest = msg.files.filter(f => !isTileName(f.name));
@@ -148,13 +205,33 @@ onmessage = async ({ data: msg }) => {
         try {
           const before = pts.n;
           const r = await readBlob(f, f.name, report);
-          files.push({ name: f.name, ...r });
+          const { immich: im, ...meta } = r;
+          files.push({ name: f.name, ...meta });
+          if (im) {
+            if (!immichMeta) {
+              immichMeta = {
+                serverUrl: im.serverUrl || '',
+                strategy: im.strategy || 'export',
+                hasTime: Boolean(im.hasTime),
+                assets: [...(im.assets ?? [])],
+              };
+            } else {
+              immichMeta.serverUrl = immichMeta.serverUrl || im.serverUrl || '';
+              immichMeta.hasTime = immichMeta.hasTime || Boolean(im.hasTime);
+              immichMeta.assets.push(...(im.assets ?? []));
+            }
+          }
           if (r.format !== 'fwss' && pts.n === before) files.at(-1).error = 'no-points';
         } catch (err) {
           files.push({ name: f.name, error: err.code ?? 'unknown', detail: err.detail ?? String(err.message ?? err) });
         }
       }
-      run(msg.params);
+      if (immichMeta && files.every(f => f.error || f.format === 'immich')) {
+        mode = 'photo';
+        run({ ...msg.params, drift: 0 });
+      } else {
+        run(msg.params);
+      }
       return;
     }
     if (msg.type === 'analyze') run(msg.params);

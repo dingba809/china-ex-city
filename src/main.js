@@ -21,8 +21,9 @@ import './donate-ui.js';
 import './view-ui.js';
 import './lang-switch.js';
 import { initVisits } from './visits.js';
-import { $, narrowScreen } from './dom.js';
+import { $, esc, narrowScreen } from './dom.js';
 import { L, num, t } from './i18n.js';
+import { getImmichCitySummary, getImmichProvinceCount, getImmichEffectiveUrl, onImmichChange } from './immich-store.js';
 
 const svg = $('#map');
 const root = document.documentElement;
@@ -94,10 +95,37 @@ const mark = (code, x, y, avoid = null) => {
   else openPicker(code, x, y, avoid);
 };
 
+const CAM_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5A2 2 0 0 1 6 6.5h2l1.4-2h5.2L16 6.5h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.4"/></svg>';
+const provinceImmichBtn = $('#province-immich');
+const renderProvinceImmich = code => {
+  if (!provinceImmichBtn) return;
+  if (viewing || !code) { provinceImmichBtn.hidden = true; return; }
+  const unitCodes = unitsOf(code).map(u => u.code);
+  const total = getImmichProvinceCount(unitCodes);
+  const url = getImmichEffectiveUrl();
+  if (total > 0) {
+    provinceImmichBtn.innerHTML = `${CAM_SVG}<span>${esc(t('本省 Immich 照片 ({0})', num(total)))}</span>`;
+    provinceImmichBtn.hidden = false;
+  } else if (url && unitCodes.some(c => getLevel(c) > 0)) {
+    provinceImmichBtn.innerHTML = `${CAM_SVG}<span>${esc(t('在 Immich 查看本省'))}</span>`;
+    provinceImmichBtn.hidden = false;
+  } else {
+    provinceImmichBtn.hidden = true;
+  }
+};
+provinceImmichBtn?.addEventListener('click', () => {
+  if (!activeProvince || viewing) return;
+  import('./immich-photos-ui.js').then(m => m.openProvincePhotos(activeProvince)).catch(() => {});
+});
+
 // 城市列表：小城市、三沙等不好在地图上点的在这里选
 const renderCityList = code => {
-  $('#city-list').innerHTML = unitsOf(code).map(u =>
-    `<button data-code="${u.code}" style="--c:${levelOf(getLevel(u.code)).color}">${u.short}</button>`).join('');
+  $('#city-list').innerHTML = unitsOf(code).map(u => {
+    const sum = !viewing ? getImmichCitySummary(u.code) : null;
+    const has = sum?.count > 0;
+    const title = has ? ` title="${esc(t('{0} · Immich {1} 张照片', u.name, num(sum.count)))}"` : '';
+    return `<button data-code="${u.code}"${has ? ' class="has-photos"' : ''} style="--c:${levelOf(getLevel(u.code)).color}"${title}>${u.short}</button>`;
+  }).join('');
 };
 $('#city-list').addEventListener('click', e => {
   const b = e.target.closest('button');
@@ -345,6 +373,7 @@ const enterProvince = async code => {
   }
   sanshaCard.hidden = !unitsOf(code).some(u => u.code === SANSHA);
   renderCityList(code);
+  renderProvinceImmich(code);
   renderStats();
   placeSanshaCard(); // 城市列表渲染后面板才是最终高度
   syncTitles();
@@ -363,6 +392,7 @@ const showCountry = async () => {
   $('#stats').hidden = false;
   $('#province').hidden = true;
   sanshaCard.hidden = true;
+  renderProvinceImmich(null);
   if (autoExpanded) applyCollapsed(true);
   autoExpanded = false;
   for (const g of svg.querySelectorAll('.active')) g.classList.remove('active');
@@ -589,8 +619,18 @@ onChange((code, level) => {
     if (code === SANSHA) paint(sanshaSvg, code, level);
   }
   renderStats();
-  if (activeProvince) renderCityList(activeProvince);
+  if (activeProvince) {
+    renderCityList(activeProvince);
+    renderProvinceImmich(activeProvince);
+  }
   locator.refresh();
+});
+
+onImmichChange(() => {
+  if (activeProvince) {
+    renderCityList(activeProvince);
+    renderProvinceImmich(activeProvince);
+  }
 });
 
 // ---------- 启动 ----------

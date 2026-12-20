@@ -48,9 +48,11 @@ const helpEl = $('#imp-help');
 const mergeBtn = importDialog.querySelector('button[value="merge"]');
 const mergeText = mergeBtn.textContent;
 
-let pending = null; // 待导入：{ levels: () => {代码: 等级}, done: 成功提示（或返回提示的函数）, ms: 提示显示多久 }
+let pending = null; // 待导入：{ levels: () => {代码: 等级}, done: 成功提示（或返回提示的函数）, ms: 提示显示多久, onCommit?: mode => void }
 let track = null;
+let immichUi = null;
 const loadTrack = () => import('./track-ui.js').then(m => (track = m));
+const loadImmichUi = () => import('./immich-ui.js').then(m => (immichUi = m));
 // 按需加载的代码取不到（多半是网站刚更新、旧页面去取已不存在的旧文件）
 const loadFailed = () => showError(t('网站刚更新过，请刷新页面后重试'));
 
@@ -84,6 +86,7 @@ const describeSkipped = skipped => (skipped.length
 const openImport = () => {
   pending = null;
   track?.cancel();
+  immichUi?.cancel();
   showError('');
   setHelp(false);
   importDialog.returnValue = '';
@@ -92,6 +95,33 @@ const openImport = () => {
 };
 
 $('#import-data').addEventListener('click', openImport);
+
+const trackHandlers = () => ({
+  dialog: importDialog,
+  step,
+  error: showError,
+  backToImmich: () => openImmichStep(),
+  ready: (levels, done, onCommit = null) => { pending = { levels, done, ms: 3000, onCommit }; },
+  help: () => !helpEl.hidden && track.renderHelp(helpEl),
+});
+
+const openImmichStep = async () => {
+  pending = null;
+  track?.cancel();
+  try {
+    const [im, tr] = await Promise.all([loadImmichUi(), loadTrack()]);
+    im.open({
+      dialog: importDialog,
+      step,
+      back: () => showError(''),
+      onFetched: payload => tr.startImmich(payload, trackHandlers()),
+    });
+  } catch {
+    loadFailed();
+  }
+};
+
+$('#import-immich')?.addEventListener('click', openImmichStep);
 
 // 小问号：本站如何处理数据（内容随当前判定标准变化，由 track-ui.js 生成）
 // 说明展开时单独占一页（CSS 收起下面的步骤），收起后回到原来的位置
@@ -118,7 +148,7 @@ helpBtn.addEventListener('click', async () => {
 // 本站备份只认 .json；其他扩展名一律按轨迹处理。
 // .json 里也可能是轨迹（Google 位置记录、GeoJSON、OwnTracks……）：备份里只有城市代码、名称、等级，
 // 不会出现经纬度、时间这类字段，轨迹 JSON 开头就有。超过 5 MB 的 JSON 不可能是本站备份
-const TRACK_KEYS = /"(latitudeE7|longitudeE7|timestampMs|semanticSegments|rawSignals|timelineObjects|timelinePath|placeVisit|activitySegment|FeatureCollection|Feature|coordinates|geometry|_type|lat|lng|lon|latitude|longitude|startTime|endTime)"/;
+const TRACK_KEYS = /"(latitudeE7|longitudeE7|timestampMs|semanticSegments|rawSignals|timelineObjects|timelinePath|placeVisit|activitySegment|FeatureCollection|Feature|coordinates|geometry|_type|lat|lng|lon|latitude|longitude|startTime|endTime|fileCreatedAt|exifInfo)"|"source"\s*:\s*"immich"/;
 const isBackup = async file => {
   if (!/\.json$/i.test(file.name) || file.size >= 5e6) return false;
   return !TRACK_KEYS.test(await file.slice(0, 4096).text()); // 坏掉的 .json 仍按备份提示「不是有效的 JSON」
@@ -161,13 +191,7 @@ const handleFiles = async files => {
   } catch {
     return loadFailed();
   }
-  track.start(files, {
-    dialog: importDialog,
-    step,
-    error: showError,
-    ready: (levels, done) => { pending = { levels, done, ms: 3000 }; },
-    help: () => !helpEl.hidden && track.renderHelp(helpEl),
-  });
+  track.start(files, trackHandlers());
 };
 
 importFile.addEventListener('change', () => {
@@ -213,9 +237,11 @@ importDialog.addEventListener('close', () => {
   const mode = importDialog.returnValue, p = pending;
   pending = null;
   track?.cancel();
+  immichUi?.cancel();
   if (!p || (mode !== 'merge' && mode !== 'replace')) return;
   const levels = p.levels();
   replaceAll(mode === 'merge' ? mergeLevels(allLevels(), levels) : levels);
+  p.onCommit?.(mode);
   toast(typeof p.done === 'function' ? p.done() : p.done, p.ms);
 });
 

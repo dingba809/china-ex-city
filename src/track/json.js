@@ -46,7 +46,8 @@ const firstKey = (o, keys) => {
 };
 const LAT = ['lat', 'latitude', 'Latitude', 'Lat', 'LAT'];
 const LON = ['lon', 'lng', 'longitude', 'long', 'Longitude', 'Lng', 'Lon', 'LON', 'LNG'];
-const TIME = ['time', 'timestamp', 'tst', 'datetime', 'dateTime', 'date', 'start_time', 'startDate', 'recordedAt', 'recorded_at', 'createdAt', 'created_at', 'locationTime', 'gpsTime', 'utc', 'ts'];
+const TIME = ['time', 'timestamp', 'tst', 'datetime', 'dateTime', 'date', 'start_time', 'startDate', 'recordedAt', 'recorded_at', 'createdAt', 'created_at', 'fileCreatedAt', 'dateTimeOriginal', 'localDateTime', 'locationTime', 'gpsTime', 'utc', 'ts'];
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const parseJson = async (file, pts, onBytes) => {
   let count = 0;
@@ -166,19 +167,32 @@ export const parseJson = async (file, pts, onBytes) => {
   // Swift 默认把日期写成「2001-01-01 起的秒数」
   const arcTime = v => (typeof v === 'number' && v < 1e9 ? [v + 978307200, 0] : time(v));
 
-  // ---------- 通用点 ----------
-  const generic = o => {
+  // ---------- 通用点 / Immich 导出或 map/markers 原始数组 ----------
+  const immichAssets = [];
+  let markerShapeCount = 0;
+  let totalAssetKeyItems = 0;
+  const generic = (o, itemKey = null) => {
     if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
     if (o._type) return pushOwnTracks(pts, o) ? (count++, kinds.add('owntracks'), true) : o._type !== 'location';
-    for (const src of [o, o.location, o.position, o.coords, o.coordinate, o.point]) {
+    for (const src of [o, o.exifInfo, o.location, o.position, o.coords, o.coordinate, o.point]) {
       if (!src || typeof src !== 'object') continue;
       const lat = num(firstKey(src, LAT)), lon = num(firstKey(src, LON));
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-      const tv = firstKey(o, TIME) ?? firstKey(src, TIME);
+      const tv = firstKey(o, TIME) ?? firstKey(src, TIME) ?? (itemKey === 'assets' ? o.t : undefined);
       let tt = time(tv);
       // Swarm（Foursquare）导出：createdAt 是 UTC，timeZoneOffset 只是当地时区
       if (tt[1] && o.timeZoneOffset != null) tt = [tt[0], 0];
       add(lat, lon, tt, num(o.speed ?? src.speed), num(o.altitude ?? o.alt ?? o.elevation ?? src.altitude), num(o.accuracy ?? o.acc ?? src.accuracy));
+      if (typeof o.id === 'string' && o.id) {
+        const isMarker = itemKey === 'assets' || (UUID_RE.test(o.id) && ('city' in o || 'state' in o || 'country' in o || o.exifInfo));
+        if (itemKey === 'assets') totalAssetKeyItems++;
+        if (isMarker) {
+          markerShapeCount++;
+          const city = typeof (o.city ?? o.exifInfo?.city) === 'string' ? (o.city ?? o.exifInfo?.city) : '';
+          const state = typeof (o.state ?? o.exifInfo?.state) === 'string' ? (o.state ?? o.exifInfo?.state) : '';
+          immichAssets.push({ id: o.id, lat, lon, t: Number.isFinite(tt[0]) ? tt[0] : NaN, city, state });
+        }
+      }
       return true;
     }
     return false;
@@ -190,7 +204,7 @@ export const parseJson = async (file, pts, onBytes) => {
   ];
   // 按键名先试最可能的那种，认不出再全部试一遍
   const byKey = {
-    locations: [0, 7], timelineItems: [8], timelineObjects: [1], semanticSegments: [2], rawSignals: [3], timelineEdits: [4], features: [5, 6], geometries: [6],
+    locations: [0, 7], timelineItems: [8], timelineObjects: [1], semanticSegments: [2], rawSignals: [3], timelineEdits: [4], features: [5, 6], geometries: [6], assets: [7],
   };
   let unknown = 0;
   const onItem = (key, v) => {
@@ -199,9 +213,9 @@ export const parseJson = async (file, pts, onBytes) => {
       if (!v || typeof v !== 'object') return;
       const order = byKey[key] ?? handlers.map((_, i) => i);
       for (const i of order) {
-        if (handlers[i][1](v)) { if (handlers[i][0] !== 'json' || !kinds.size) kinds.add(handlers[i][0]); return; }
+        if (handlers[i][1](v, key)) { if (handlers[i][0] !== 'json' || !kinds.size) kinds.add(handlers[i][0]); return; }
       }
-      if (byKey[key]) for (const [k, h] of handlers) if (h(v)) { kinds.add(k); return; }
+      if (byKey[key]) for (const [k, h] of handlers) if (h(v, key)) { kinds.add(k); return; }
       unknown++;
     }
     if (key !== null) root[key] = v;
@@ -212,6 +226,19 @@ export const parseJson = async (file, pts, onBytes) => {
   else if (root.type && rootCoords.length && geometry({ type: root.type, coordinates: rootCoords })) kinds.add('geojson');
   // Google 的设置文件、只有常去地点的时间轴导出：认得，但没有足迹
   if (!kinds.size && (root.userLocationProfile || root.deviceSettings || root.retentionWindowDays != null)) kinds.add('google');
+  const isImmichExport = root.source === 'immich' || (immichAssets.length > 0 && markerShapeCount === immichAssets.length && (totalAssetKeyItems > 0 || !kinds.has('google')));
+  if (isImmichExport && (immichAssets.length || root.source === 'immich')) {
+    return {
+      format: 'immich',
+      points: count,
+      immich: {
+        serverUrl: typeof root.serverUrl === 'string' ? root.serverUrl : '',
+        strategy: typeof root.strategy === 'string' ? root.strategy : (immichAssets.some(a => Number.isFinite(a.t)) ? 'export' : 'markers'),
+        hasTime: immichAssets.some(a => Number.isFinite(a.t)),
+        assets: immichAssets,
+      },
+    };
+  }
   if (!count && !kinds.size) throw fail('json-unknown');
   return { format: ['google', 'geojson', 'owntracks', 'arc'].find(k => kinds.has(k)) ?? 'json', points: count };
 };

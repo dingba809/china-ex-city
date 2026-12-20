@@ -7,30 +7,35 @@ import { LEVELS, levelOf } from './levels.js';
 import { units, unitByCode, provinceByCode, loadFine } from './map.js';
 import { L, t, num } from './i18n.js';
 import { esc } from './dom.js';
-import { PARAMS, PRESETS, PRESET_NAMES, defaults, sanitizeParams, presetOf, classify } from './track/rules.js';
+import { PARAMS, PRESETS, PRESET_NAMES, paramTable, presetTable, defaults, sanitizeParams, presetOf, classify } from './track/rules.js';
+import { saveImmichIndex } from './immich-store.js';
 
 const SCHEME = L ? 'intl' : 'zh';
 const STORE = 'china-ex-city:track-params';
 const name = v => levelOf(v).name;
 const order = new Map(units.map((u, i) => [u.code, i]));
 
+let mode = 'track';     // 'track' | 'photo'
+let origin = 'files';   // 'files' | 'immich'
+
 // ---------- 参数 ----------
-const loadParams = () => {
+const paramKey = (m = mode) => (m === 'photo' ? `${SCHEME}:photo` : SCHEME);
+const loadParams = (m = mode) => {
   try {
-    return sanitizeParams(SCHEME, JSON.parse(localStorage.getItem(STORE))?.[SCHEME]);
+    return sanitizeParams(SCHEME, JSON.parse(localStorage.getItem(STORE))?.[paramKey(m)], m);
   } catch {
-    return defaults(SCHEME);
+    return defaults(SCHEME, m);
   }
 };
-let params = loadParams();
+let params = loadParams('track');
 const saveParams = () => {
   try {
     const all = JSON.parse(localStorage.getItem(STORE) || '{}') || {};
-    all[SCHEME] = params;
+    all[paramKey(mode)] = params;
     localStorage.setItem(STORE, JSON.stringify(all));
   } catch { /* 隐私模式等写不进去：本次照常可用 */ }
 };
-const isAnalyze = k => PARAMS[k][4] === 'analyze';
+const isAnalyze = k => paramTable(mode)[k]?.[4] === 'analyze';
 const analyzeParams = p => Object.fromEntries(Object.entries(p).filter(([k]) => isAnalyze(k)));
 const sameAnalyze = (a, b) => JSON.stringify(analyzeParams(a)) === JSON.stringify(analyzeParams(b));
 
@@ -115,11 +120,23 @@ const stopWaiting = () => {
   ui?.dialog.removeAttribute('aria-busy');
 };
 
+const commitHook = () => {
+  const im = result?.immich;
+  if (!im?.cityAssets) return null;
+  return commitMode => {
+    saveImmichIndex({ mode: commitMode, serverUrl: im.serverUrl, cityAssets: im.cityAssets });
+  };
+};
+
 export const start = async (files, handlers) => {
   cancel();
   ui = handlers;
+  mode = 'track';
+  origin = 'files';
+  params = loadParams('track');
   const my = job;
   overrides = new Map();
+  tier = null;
   // 等待期间留在选文件这一步，只把指针换成「处理中」
   ui.dialog.classList.add('waiting');
   ui.dialog.setAttribute('aria-busy', 'true');
@@ -135,6 +152,10 @@ export const start = async (files, handlers) => {
     });
     if (my !== job) return;
     stopWaiting();
+    if (res.mode === 'photo') {
+      mode = 'photo';
+      params = loadParams('photo');
+    }
     analyzedWith = { ...params };
     result = res;
     if (!res.cities.length) {
@@ -143,12 +164,51 @@ export const start = async (files, handlers) => {
     }
     build();
     ui.step('preview');
-    ui.ready(finalLevels, () => t('已导入 {0} 个城市', Object.keys(finalLevels()).length));
+    ui.ready(finalLevels, () => t('已导入 {0} 个城市', Object.keys(finalLevels()).length), commitHook());
   } catch (err) {
     if (my === job) {
       stopWaiting();
       ui.error(failText(err));
     }
+  }
+};
+
+export const startImmich = async (payload, handlers) => {
+  cancel();
+  ui = handlers;
+  mode = 'photo';
+  origin = 'immich';
+  params = loadParams('photo');
+  const my = job;
+  overrides = new Map();
+  tier = null;
+  const text = ui.dialog.querySelector('.busy-text'), bar = ui.dialog.querySelector('.bar i');
+  ui.step('busy');
+  const show = (msg, r) => { text.textContent = msg; bar.style.width = `${Math.round(r * 100)}%`; };
+  show(t('正在分析…'), 0.85);
+  try {
+    const res = await call({
+      type: 'immich',
+      assets: payload.assets,
+      serverUrl: payload.serverUrl,
+      strategy: payload.strategy,
+      hasTime: payload.hasTime,
+      params,
+    }, d => {
+      if (my !== job) return;
+      show(t('正在分析…'), 0.85 + d.ratio * 0.15);
+    });
+    if (my !== job) return;
+    analyzedWith = { ...params };
+    result = res;
+    if (!res.cities.length) {
+      return ui.error(t('没有找到中国境内的足迹'));
+    }
+    build();
+    ui.step('preview');
+    ui.ready(finalLevels, () => t('已导入 {0} 个城市', Object.keys(finalLevels()).length), commitHook());
+  } catch (err) {
+    if (my === job) ui.error(failText(err));
   }
 };
 
@@ -230,12 +290,12 @@ const build = () => {
     <ul class="pv-tiers" aria-label="${t('按等级筛选')}"></ul>
     <ul class="pv-list"></ul>
     <p class="pv-empty" hidden>${t('这一档没有城市')}</p>
-    <button type="button" class="pv-again">${t('重新选择文件')}</button>
+    <button type="button" class="pv-again">${origin === 'immich' ? t('重新配置 Immich') : t('重新选择文件')}</button>
     <div class="pv-menu" role="menu" hidden>${LV_OPTIONS.map(o =>
       `<button type="button" role="menuitemradio" data-level="${o.value}" style="--c:${o.color}"${o.value ? '' : ' class="off"'}>${o.name}</button>`).join('')}</div>`;
   root.querySelector('.pv-preset').addEventListener('click', e => {
     const b = e.target.closest('button');
-    if (b) setParams({ ...defaults(SCHEME), ...PRESETS[SCHEME][b.dataset.preset], stayLevel: params.stayLevel });
+    if (b) setParams({ ...defaults(SCHEME, mode), ...presetTable(mode)[SCHEME][b.dataset.preset], stayLevel: params.stayLevel });
   });
   root.querySelector('.pv-stay')?.addEventListener('click', e => {
     const b = e.target.closest('button');
@@ -255,14 +315,15 @@ const build = () => {
   bindMenu();
   root.querySelector('.pv-again').addEventListener('click', () => {
     cancel();
-    ui.error('');
+    if (origin === 'immich' && ui.backToImmich) ui.backToImmich();
+    else ui.error('');
   });
   bindAdvanced();
   refresh();
 };
 
 const refresh = () => {
-  levels = classify(SCHEME, result.cities, params);
+  levels = classify(SCHEME, result.cities, params, mode);
   renderSummary();
   renderRules();
   renderTiers();
@@ -274,9 +335,13 @@ const renderSummary = () => {
   const { stats, files } = result;
   const pts = stats.timed + stats.untimed;
   const parts = [t('识别到 {0} 个城市', levels.size + [...overrides.keys()].filter(c => !levels.has(c)).length)];
-  if (pts) parts.push(t('{0} 个轨迹点', num(pts)));
+  if (pts) parts.push(mode === 'photo' ? t('{0} 张照片', num(pts)) : t('{0} 个轨迹点', num(pts)));
   if (stats.first) parts.push(t('{0} 至 {1}', fmtDate(stats.first), fmtDate(stats.last)));
   if (files.some(f => f.format === 'fwss' && !f.error)) parts.push(t('世界迷雾'));
+  if (result.immich) {
+    parts.push('Immich');
+    if (!result.immich.hasTime) parts.push(t('未含拍摄时间，仅按数量估算'));
+  }
   root.querySelector('.pv-sum').textContent = parts.join(' · ');
   const skip = [[stats.flight, t('飞机上 {0} 个点')], [stats.outside, t('中国以外 {0} 个点')], [stats.inaccurate, t('误差太大 {0} 个点')], [stats.drift, t('漂移 {0} 个点')]]
     .filter(([n]) => n).map(([n, s]) => s.replace('{0}', num(n)));
@@ -290,7 +355,7 @@ const renderSummary = () => {
 };
 
 const renderRules = () => {
-  const preset = presetOf(SCHEME, params);
+  const preset = presetOf(SCHEME, params, mode);
   for (const b of root.querySelectorAll('[data-preset]')) b.setAttribute('aria-pressed', String(b.dataset.preset === preset));
   root.querySelector('.pv-custom').hidden = preset !== 'custom';
   for (const b of root.querySelectorAll('[data-stay]')) b.setAttribute('aria-pressed', String(+b.dataset.stay === params.stayLevel));
@@ -322,6 +387,20 @@ const why = (code, v) => {
   const c = result.cities.find(x => x.code === code);
   if (!v || !c) return '';
   switch (v.why) {
+    case 'photoLived': case 'photoShort': case 'photoDays':
+      return t('{0} 天 · {1} 张照片', v.seenDays, num(v.photos));
+    case 'photoNight':
+      return v.inferredNights > 0
+        ? t('{0} 天 · {1} 张照片 · 推断过夜 {2} 晚', v.seenDays, num(v.photos), v.inferredNights)
+        : t('{0} 天 · {1} 张照片', v.seenDays, num(v.photos));
+    case 'photoSpan':
+      return v.daySpan > 0
+        ? t('单日跨度 {0} · {1} 张照片', fmtMin(v.daySpan), num(v.photos))
+        : t('{0} 张照片', num(v.photos));
+    case 'photoCount': case 'photoStop': case 'photoPass':
+      return t('{0} 张照片', num(v.photos));
+    case 'photoUntimedMany': case 'photoUntimedSome': case 'photoUntimedFew':
+      return t('{0} 张照片（没有时间）', num(c.untimed));
     case 'lived': case 'short': case 'night': return t('过夜 {0} 晚', v.nights) + (v.stay ? ` · ${t('最长一天停留 {0}', fmtMin(v.stay))}` : '');
     case 'stay': case 'stop': return t('最长一天停留 {0}', fmtMin(v.stay));
     case 'pass': return v.stay ? t('最长一天停留 {0}', fmtMin(v.stay)) : t('经过');
@@ -427,6 +506,21 @@ const bindMenu = () => {
 // ---------- 判定标准的文字（预览里的一行摘要、小问号里的说明共用） ----------
 const levelRules = () => {
   const p = params;
+  if (mode === 'photo') {
+    if (SCHEME === 'zh') return [
+      [5, t('拍照分布 {0} 天以上', p.photoLivedDays)],
+      [4, t('拍照分布 {0} 天以上', p.photoShortDays)],
+      [p.stayLevel, t('{0} 天以上、单日跨度 {1}以上，或满 {2} 张照片', p.photoStayDays, fmtMin(p.photoStaySpanMin), p.photoStayCount)],
+      [1, t('其余拍过照的城市')],
+    ];
+    return [
+      [5, t('拍照分布 {0} 天以上', p.photoLivedDays)],
+      [4, t('推断过夜或拍照 {0} 天以上', p.photoStayDays)],
+      [3, t('单日跨度 {0}以上，或满 {1} 张照片', fmtMin(p.photoStaySpanMin), p.photoStayCount)],
+      [2, t('满 {0} 张照片', p.photoStopCount)],
+      [1, t('其余拍过照的城市')],
+    ];
+  }
   if (SCHEME === 'zh') return [
     [5, t('累计过夜 {0} 晚以上', p.livedNights)],
     [4, t('累计过夜 {0} 晚以上', p.shortNights)],
@@ -444,7 +538,7 @@ const levelRules = () => {
 
 export const renderHelp = el => {
   const p = params;
-  const preset = presetOf(SCHEME, p);
+  const preset = presetOf(SCHEME, p, mode);
   const presetName = { relaxed: t('宽松'), standard: t('标准'), strict: t('严格'), custom: t('自定义') }[preset];
   const stayName = SCHEME === 'zh' ? name(p.stayLevel) : name(3);
   const li = items => items.filter(Boolean).map(s => `<li>${s}</li>`).join('');
@@ -465,13 +559,14 @@ export const renderHelp = el => {
     <h4>${t('怎么定等级（当前：{0}）', presetName)}</h4>
     <ul class="help-levels">${levelRules().map(([v, rule]) => `<li style="--c:${levelOf(v).color}"><i></i><b>${name(v)}</b>${rule}</li>`).join('')}</ul>
     <ul>${li([
-      t('过夜：北京时间 {0}～{1} 之间，在同一个城市停留 {2} 小时以上。', fmtHour(p.nightStart), fmtHour(p.nightEnd), num(p.nightHours)),
-      t('停留：移动速度低于 {0} km/h；或者很久没有记录、但位置没变（{1} 小时以内、相距 {2} km 以内），比如睡觉时手机没记录。', num(p.slowSpeed), num(p.idleHours), num(p.idleKm)),
+      mode !== 'photo' && t('过夜：北京时间 {0}～{1} 之间，在同一个城市停留 {2} 小时以上。', fmtHour(p.nightStart), fmtHour(p.nightEnd), num(p.nightHours)),
+      mode !== 'photo' && t('停留：移动速度低于 {0} km/h；或者很久没有记录、但位置没变（{1} 小时以内、相距 {2} km 以内），比如睡觉时手机没记录。', num(p.slowSpeed), num(p.idleHours), num(p.idleKm)),
       SCHEME === 'zh' && t('游玩和出差的区别从轨迹上看不出来，停留过的城市先标为{0}，可以在预览里逐个修改。', name(p.stayLevel)),
-      SCHEME === 'zh'
+      mode !== 'photo' && (SCHEME === 'zh'
         ? t('没有时间的轨迹：一个城市里有 {0} 个点以上算{1}，否则算{2}。', num(p.noTimeStayPoints), stayName, name(1))
-        : t('没有时间的轨迹：一个城市里有 {0} 个点以上算{1}，{2} 个以上算{3}，否则算{4}。', num(p.noTimeStayPoints), stayName, num(p.noTimeStopPoints), name(2), name(1)),
-      t('世界迷雾只记录去过哪里、没有时间，只用它点亮的城市算{0}。', name(1)),
+        : t('没有时间的轨迹：一个城市里有 {0} 个点以上算{1}，{2} 个以上算{3}，否则算{4}。', num(p.noTimeStayPoints), stayName, num(p.noTimeStopPoints), name(2), name(1))),
+      mode !== 'photo' && t('世界迷雾只记录去过哪里、没有时间，只用它点亮的城市算{0}。', name(1)),
+      mode === 'photo' && t('没有拍摄时间的照片：一个城市里有 {0} 张以上算{1}，否则算{2}。', num(p.photoNoTimeStayCount), stayName, name(1)),
     ])}</ul>
     <h4>${t('不算的点')}</h4>
     <ul>${li([
@@ -495,6 +590,31 @@ export const renderHelp = el => {
 const field = (key, label, unit = '', hint = '') => ({ key, label, unit, hint });
 const groups = () => {
   const stayName = SCHEME === 'zh' ? t('停留') : name(3);
+  if (mode === 'photo') {
+    return [
+      { title: t('照片等级门槛'), fields: [
+        field('photoLivedDays', t('{0}：拍照分布至少', name(5)), t('天')),
+        SCHEME === 'zh' && field('photoShortDays', t('{0}：拍照分布至少', name(4)), t('天')),
+        field('photoStayDays', t('{0}：拍照分布至少', stayName), t('天')),
+        field('photoStaySpanMin', t('{0}：单日首尾跨度至少', stayName), t('分钟')),
+        field('photoStayCount', t('{0}：单城照片至少', stayName), t('张')),
+        SCHEME === 'intl' && field('photoStopCount', t('{0}：单城照片至少', name(2)), t('张')),
+        field('photoNoTimeStayCount', t('无时间照片：{0}至少', stayName), t('张')),
+        field('flightPassed', t('坐飞机飞过的城市算{0}', name(1))),
+      ] },
+      { title: t('交通'), analyze: true, fields: [
+        field('flightSpeed', t('速度高于这个值算在飞机上'), 'km/h'),
+        field('flightAltitude', t('海拔高于这个值算在飞机上'), t('米'), t('填 0 为不按海拔判断')),
+      ] },
+      { title: t('数据清洗'), analyze: true, fields: [
+        field('maxAccuracy', t('丢掉定位误差大于这个值的点'), t('米')),
+        field('snapKm', t('海边、边界外这么近的点算进最近的城市'), 'km'),
+        field('drift', t('过滤定位漂移')),
+        field('coord', t('坐标系')),
+        field('timezone', t('没写时区的时间按')),
+      ] },
+    ];
+  }
   return [
     { title: t('等级门槛'), fields: [
       field('livedNights', t('{0}：累计过夜至少', name(5)), t('晚')),
@@ -531,7 +651,7 @@ const groups = () => {
 };
 
 const control = f => {
-  const k = f.key, [, min, max, step] = PARAMS[k];
+  const k = f.key, [, min, max, step] = paramTable(mode)[k];
   if (k === 'flightPassed' || k === 'drift') {
     return `<label class="adv-check"><input type="checkbox" data-key="${k}"> ${f.label}</label>`;
   }
@@ -569,7 +689,7 @@ const advanced = () => groups().map(g => `<fieldset>
 
 // 输入框与当前参数同步；与标准档不同的标出来
 const syncAdvanced = () => {
-  const base = defaults(SCHEME);
+  const base = defaults(SCHEME, mode);
   for (const el of root.querySelectorAll('.pv-adv [data-key]')) {
     const k = el.dataset.key;
     if (el.type === 'checkbox') el.checked = !!params[k];
@@ -580,7 +700,7 @@ const syncAdvanced = () => {
 
 const setParams = next => {
   const before = params;
-  params = sanitizeParams(SCHEME, next);
+  params = sanitizeParams(SCHEME, next, mode);
   saveParams();
   if (!sameAnalyze(before, params)) {
     renderRules();
@@ -605,7 +725,7 @@ const bindAdvanced = () => {
     }
   });
   adv.querySelector('.adv-reset').addEventListener('click', () =>
-    setParams({ ...defaults(SCHEME), stayLevel: params.stayLevel }));
+    setParams({ ...defaults(SCHEME, mode), stayLevel: params.stayLevel }));
   const copyBtn = adv.querySelector('.adv-copy'), copyText = copyBtn.textContent;
   copyBtn.addEventListener('click', async () => {
     const text = JSON.stringify({ app: 'china-ex-city', params }, null, 1);

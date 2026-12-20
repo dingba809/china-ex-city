@@ -96,6 +96,7 @@ export default {
     '复制': 'Copy',
     '清空全部标记？': 'Clear all marks?',
     '先导出备份': 'Export a backup first',
+    '从 Immich 相册导入': 'Import from Immich',
 
     // ---------- 不执行 JS 的爬虫 ----------
     '城市制霸：标记你去过的每一座中国城市': 'CN City Level: map every Chinese city you’ve been to',

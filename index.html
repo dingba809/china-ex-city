@@ -143,6 +143,7 @@
         <h2 id="province-name"></h2>
         <span id="province-progress"></span>
       </div>
+      <button id="province-immich" type="button" class="prov-immich" hidden></button>
       <div id="brush" role="toolbar" aria-label="画笔">
         <span class="label">画笔<small>选中后点城市直接涂色</small></span>
         <div class="options"></div>
@@ -159,6 +160,7 @@
   <div id="picker" role="dialog" aria-labelledby="picker-title" hidden>
     <h2 id="picker-title"></h2>
     <div class="options"></div>
+    <button id="picker-immich" type="button" class="picker-immich" hidden></button>
   </div>
 
   <div id="output" role="dialog" aria-modal="true" aria-label="导出的图片" hidden>
@@ -220,8 +222,12 @@
           <span class="formats">本站备份 .json<i>·</i>轨迹 GPX / KML / FIT / CSV 等<i>·</i>Google 时间轴<i>·</i>世界迷雾</span>
         </label>
         <p class="imp-note">文件只在你的浏览器里处理，不会上传</p>
+        <div class="imp-alt">
+          <button id="import-immich" type="button" class="btn immich-btn">从 Immich 相册导入</button>
+        </div>
         <p class="imp-error" role="alert" hidden></p>
       </div>
+      <div class="imp-step" data-step="immich" hidden></div>
       <div class="imp-step" data-step="busy" hidden>
         <p class="busy-text" role="status"></p>
         <div class="bar"><i></i></div>
@@ -268,6 +274,9 @@
       </div>
     </form>
   </dialog>
+
+  <!-- Immich 照片预览与跳转弹窗（内容由 src/immich-photos-ui.js 按需生成） -->
+  <dialog id="immich-photos-dialog" aria-labelledby="immich-photos-title"></dialog>
 
   <div id="toast" role="status" aria-live="polite" hidden></div>
 

@@ -35,8 +35,13 @@ const addStay = (m, t0, t1, p) => {
  */
 export const analyze = (pts, index, p, fwss = null, onProgress = null) => {
   const n = pts.n;
-  const fs = p.flightSpeed / 3.6, slow = p.slowSpeed / 3.6, gap = p.visitGap * 60, idle = p.idleHours * 3600, idleM = p.idleKm * 1000;
-  const tzShift = p.timezone * 3600;
+  const fs = (p.flightSpeed ?? 380) / 3.6;
+  const slow = (p.slowSpeed ?? 12) / 3.6;
+  const gap = (p.visitGap ?? 45) * 60;
+  const idle = (p.idleHours ?? 18) * 3600;
+  const idleM = (p.idleKm ?? 1.5) * 1000;
+  const tzShift = (p.timezone ?? 8) * 3600;
+  const nightP = { nightStart: p.nightStart ?? 23, nightEnd: p.nightEnd ?? 6 };
   const toWgs = p.coord === 'gcj02' ? gcjToWgs : p.coord === 'bd09' ? bdToWgs : null;
   const stats = { total: n, inaccurate: 0, outside: 0, flight: 0, drift: 0, duplicate: 0, timed: 0, untimed: 0, first: Infinity, last: -Infinity };
 
@@ -57,7 +62,14 @@ export const analyze = (pts, index, p, fwss = null, onProgress = null) => {
   const metrics = new Map();
   const cityOf = code => {
     let m = metrics.get(code);
-    if (!m) metrics.set(code, m = { code, points: 0, untimed: 0, flight: 0, fwss: 0, days: new Map(), nights: new Map(), seen: new Set(), first: Infinity, last: -Infinity });
+    if (!m) {
+      metrics.set(code, m = {
+        code, points: 0, untimed: 0, flight: 0, fwss: 0,
+        days: new Map(), nights: new Map(), seen: new Set(),
+        dayMin: new Map(), dayMax: new Map(), inferredNights: 0,
+        first: Infinity, last: -Infinity,
+      });
+    }
     return m;
   };
 
@@ -80,7 +92,7 @@ export const analyze = (pts, index, p, fwss = null, onProgress = null) => {
   }
 
   // ---------- 2～4. 交通、城市、停留 ----------
-  let prev = -1, prevCode = null, prevAny = -1;
+  let prev = -1, prevCode = null, prevDay = null, prevAny = -1;
   const step = Math.max(1, Math.floor(seq.length / 50));
   for (let k = 0; k < seq.length; k++) {
     if (onProgress && k % step === 0) onProgress(k / seq.length);
@@ -101,27 +113,33 @@ export const analyze = (pts, index, p, fwss = null, onProgress = null) => {
       stats.flight++;
       const code = index.lookup(lon[i], lat[i]);
       if (code) cityOf(code).flight++;
-      prev = -1; prevCode = null; // 飞行前后的两段不连起来算停留
+      prev = -1; prevCode = null; prevDay = null; // 飞行前后的两段不连起来算停留
       continue;
     }
     const code = index.lookup(lon[i], lat[i], p.snapKm);
-    if (!code) { stats.outside++; prev = -1; prevCode = null; continue; }
+    if (!code) { stats.outside++; prev = -1; prevCode = null; prevDay = null; continue; }
     stats.timed++;
     if (t[i] < stats.first) stats.first = t[i];
     if (t[i] > stats.last) stats.last = t[i];
     const m = cityOf(code);
     m.points++;
-    m.seen.add(Math.floor((t[i] + BJ) / DAY));
+    const day = Math.floor((t[i] + BJ) / DAY);
+    m.seen.add(day);
+    const dmin = m.dayMin.get(day);
+    if (dmin === undefined || t[i] < dmin) m.dayMin.set(day, t[i]);
+    const dmax = m.dayMax.get(day);
+    if (dmax === undefined || t[i] > dmax) m.dayMax.set(day, t[i]);
     if (t[i] < m.first) m.first = t[i];
     if (t[i] > m.last) m.last = t[i];
     if (prevCode === code) {
+      if (prevDay !== null && day - prevDay === 1) m.inferredNights++;
       const dt = t[i] - t[prev];
       if (dt > 0) {
         const d = distance(lat[prev], lon[prev], lat[i], lon[i]);
-        if (dt <= gap ? d / dt <= slow : dt <= idle && d <= idleM) addStay(m, t[prev], t[i], p);
+        if (dt <= gap ? d / dt <= slow : dt <= idle && d <= idleM) addStay(m, t[prev], t[i], nightP);
       }
     }
-    prev = i; prevCode = code;
+    prev = i; prevCode = code; prevDay = day;
   }
 
   // 没有时间的点：只数点数
@@ -134,18 +152,27 @@ export const analyze = (pts, index, p, fwss = null, onProgress = null) => {
   if (fwss) for (const [code, px] of fwss) cityOf(code).fwss += px;
 
   // ---------- 5. 汇总：可传给页面的普通对象 ----------
-  const cities = [...metrics.values()].map(m => ({
-    code: m.code,
-    points: m.points,
-    untimed: m.untimed,
-    flight: m.flight,
-    fwss: m.fwss,
-    nights: [...m.nights.values()].map(s => Math.round(s / 360) / 10).filter(h => h >= 0.5),
-    days: [...m.days.values()].map(s => Math.round(s / 60)),
-    seenDays: m.seen.size,
-    first: Number.isFinite(m.first) ? m.first : null,
-    last: Number.isFinite(m.last) ? m.last : null,
-  }));
+  const cities = [...metrics.values()].map(m => {
+    let maxDaySpanSec = 0;
+    for (const [d, mn] of m.dayMin) {
+      const span = m.dayMax.get(d) - mn;
+      if (span > maxDaySpanSec) maxDaySpanSec = span;
+    }
+    return {
+      code: m.code,
+      points: m.points,
+      untimed: m.untimed,
+      flight: m.flight,
+      fwss: m.fwss,
+      nights: [...m.nights.values()].map(s => Math.round(s / 360) / 10).filter(h => h >= 0.5),
+      days: [...m.days.values()].map(s => Math.round(s / 60)),
+      seenDays: m.seen.size,
+      maxDaySpanMin: Math.round(maxDaySpanSec / 60),
+      inferredNights: m.inferredNights,
+      first: Number.isFinite(m.first) ? m.first : null,
+      last: Number.isFinite(m.last) ? m.last : null,
+    };
+  });
   if (!Number.isFinite(stats.first)) stats.first = stats.last = null;
   return { cities, stats };
 };

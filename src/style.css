@@ -845,3 +845,132 @@ html:not([data-mode="view"]) :is(#view-head, #view-ach, #view-cta) { display: no
 .donate-code { margin: 4px 0 12px; text-align: center; }
 .donate-code img { display: block; width: 200px; height: 200px; margin: 0 auto; border: 2px solid var(--ink); border-radius: 10px; background: #fff; }
 .donate-code figcaption { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--soft); font-size: 14px; } /* 与分享弹窗的提示框同款 */
+
+/* ============ Immich 相册联动（src/immich-ui.js、src/immich-photos-ui.js） ============ */
+#import-dialog[data-step="immich"] :is(.modes, .actions button:not([value="cancel"])) { display: none; }
+.imp-alt { margin-top: 10px; display: flex; justify-content: center; }
+.immich-btn { width: 100%; font-size: 14px; }
+
+.immich-form { display: flex; flex-direction: column; gap: 10px; }
+.im-head { display: flex; align-items: center; gap: 10px; }
+.im-head b { font-size: 16px; }
+.im-back {
+  padding: 2px 9px; border: 1.5px solid var(--ink); border-radius: 6px;
+  background: #fff; font-size: 13px; cursor: pointer;
+}
+.im-lead { margin: 0 !important; font-size: 13px !important; color: var(--muted); }
+.im-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.im-field > span { font-weight: bold; }
+.im-field > span small { display: block; font-weight: normal; font-size: 12px; color: var(--muted); margin-top: 1px; }
+.im-field input {
+  width: 100%; padding: 7px 10px; border: 1.5px solid var(--ink); border-radius: 8px;
+  background: #fff; font: 14px/1.3 inherit; color: var(--ink);
+}
+.im-key-wrap { display: flex; gap: 6px; }
+.im-key-wrap input { flex: 1; min-width: 0; }
+.im-eye {
+  flex: none; padding: 0 10px; border: 1.5px solid var(--ink); border-radius: 8px;
+  background: var(--soft); font-size: 12px; cursor: pointer;
+}
+.im-checks { display: flex; flex-direction: column; gap: 6px; }
+.im-check { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.im-check input { width: 15px; height: 15px; accent-color: var(--ink); }
+.im-opts, .im-guide { border: 1.5px solid var(--divider); border-radius: 8px; padding: 6px 10px; background: var(--soft); }
+.im-opts summary, .im-guide summary { cursor: pointer; font-size: 13px; font-weight: bold; }
+.im-opts-body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.im-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.im-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+.im-status { margin: 0 !important; font-size: 13px !important; color: var(--ink); background: var(--soft); padding: 6px 10px; border-radius: 6px; }
+.im-error { margin: 0 !important; font-size: 13px !important; color: var(--danger); white-space: pre-line; }
+.im-saved {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px;
+  padding: 6px 10px; border-radius: 6px; background: var(--soft); font-size: 12px; color: var(--muted);
+}
+.im-saved-btns { display: inline-flex; gap: 10px; }
+.im-link-btn {
+  padding: 0; border: 0; background: none; color: var(--ink); font-size: 12px;
+  text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+}
+.im-link-btn.danger { color: var(--danger); }
+.im-guide-body { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.im-guide-body p { margin: 0 0 8px !important; font-size: 12px !important; }
+.im-code-head { display: flex; align-items: center; justify-content: space-between; margin: 6px 0 3px; color: var(--ink); }
+.im-code {
+  margin: 0 0 6px; padding: 7px 9px; border-radius: 6px; background: #fff; border: 1px solid var(--divider);
+  font: 11px/1.45 ui-monospace, Menlo, Consolas, monospace; overflow-x: auto; white-space: pre; color: var(--ink);
+}
+
+/* 地图弹窗与省面板入口 */
+.picker-immich {
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  width: 100%; padding: 7px 10px; border: 0; border-top: 1.5px dashed var(--divider);
+  background: var(--soft); color: var(--ink); font-size: 13px; cursor: pointer;
+}
+.picker-immich svg, .prov-immich svg, .ip-chip svg, .ip-ph svg {
+  width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+.prov-immich {
+  display: inline-flex; align-items: center; gap: 5px; align-self: flex-start;
+  padding: 3px 9px; border: 1.5px solid var(--ink); border-radius: 6px;
+  background: var(--soft); color: var(--ink); font-size: 12px; cursor: pointer;
+}
+#city-list button.has-photos { position: relative; }
+#city-list button.has-photos::after {
+  content: ''; position: absolute; top: -3px; right: -3px; width: 7px; height: 7px;
+  border-radius: 50%; background: var(--ink); border: 1.5px solid #fff;
+}
+@media (hover: hover) {
+  .picker-immich:hover, .prov-immich:hover, .im-back:hover, .im-eye:hover { filter: brightness(.94); }
+}
+
+/* 照片预览与跳转弹窗 */
+#immich-photos-dialog { width: min(740px, calc(100vw - 28px)); max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain; }
+.ip-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.ip-head h2 { margin: 0 0 2px; font-size: 19px; }
+.ip-sub { margin: 0 !important; font-size: 13px !important; color: var(--muted); }
+.ip-close { flex: none; }
+.ip-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.ip-chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px;
+  border: 1.5px solid var(--ink); border-radius: 999px; background: var(--soft);
+  color: var(--ink); font-size: 12px; text-decoration: none;
+}
+.ip-chip b { font-size: 11px; color: var(--muted); }
+.ip-note {
+  margin: 0 0 12px !important; padding: 7px 10px; border-radius: 8px;
+  background: var(--soft); border: 1.5px dashed var(--divider); font-size: 12px !important; color: var(--muted);
+}
+.ip-empty { margin: 16px 0 !important; text-align: center; color: var(--muted); }
+.ip-day + .ip-day { margin-top: 14px; }
+.ip-day h3 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: 14px; }
+.ip-day h3 small { font-weight: normal; font-size: 12px; color: var(--muted); }
+.ip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+.ip-tile {
+  display: flex; flex-direction: column; text-decoration: none; color: var(--ink);
+  border: 1.5px solid var(--ink); border-radius: 8px; overflow: hidden; background: #fff;
+}
+.ip-thumb {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  aspect-ratio: 1; background: var(--soft); overflow: hidden;
+}
+.ip-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .15s; }
+.ip-ph { color: var(--muted); display: inline-flex; }
+.ip-ph svg { width: 22px; height: 22px; }
+.ip-cap { padding: 3px 6px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ip-day-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.ip-link-chip {
+  padding: 4px 10px; border: 1.5px solid var(--ink); border-radius: 6px;
+  background: #fff; color: var(--ink); font-size: 12px; text-decoration: none;
+}
+.ip-more { display: block; margin: 16px auto 4px; }
+@media (hover: hover) {
+  .ip-chip:hover, .ip-link-chip:hover { filter: brightness(.95); }
+  .ip-tile:hover .ip-thumb img { transform: scale(1.04); }
+}
+@media (max-width: 700px) {
+  .im-dates { grid-template-columns: 1fr; }
+  .ip-grid { grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); }
+  #province-immich { margin: 0 0 6px; }
+}
+[data-mode="view"] :is(#picker-immich, #province-immich, .immich-btn) { display: none !important; }
+
