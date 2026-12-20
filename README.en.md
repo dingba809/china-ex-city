@@ -76,12 +76,29 @@ If your travels are already recorded in another website or app, tap “Import”
 - Track files: GPX, KML / KMZ, TCX, FIT, GeoJSON, NMEA, IGC, and CSV from location-logging apps
 - Google Maps Timeline (Timeline.json from your phone, or Location History from Google Takeout) and Fog of World (.fwss snapshots or the Sync folder)
 - Archives (.zip, .gz) and several files at once
+- **Immich photo library**: connect directly to a self-hosted Immich server to fetch photo GPS and timestamps, or drop in JSON exported by the offline script
 
 You get a preview first: switch between Relaxed / Standard / Strict rules, change any city’s level, tune thresholds and the coordinate system under “Custom settings”, then merge or replace. Tracks are processed only in your browser and never uploaded; only cities and levels are saved.
 
+### Immich photo library integration
+
+- **API fetch & photo mode**: open “Import → Import from Immich” and enter your server URL and API key (`asset.read` recommended plus optional `asset.view`, or `map.read` alone for fast coordinates only). A 3-tier adaptive fetcher (monthly timeline → metadata search → map markers) reads geotagged photos with date range, archived, and partner-shared filters, and scores cities using dedicated “photo mode” parameters (active days, date span, and single-day span) tailored for sparse snapshots.
+- **Map-to-photo linking**: after importing, open the photo dialog for any province or city from the province view button, city-list photo dot, or city picker. Content adapts across three tiers:
+  1. Direct Immich search links (`/search?query=...`) built from captured `city`/`state` metadata (falling back to English place names);
+  2. A lazy-loaded thumbnail wall when a key with `asset.view` permission is saved and reachable;
+  3. Automatic fallback to date-grouped `/photos/{id}` deep links when no key is saved, permission is missing, or CORS blocks API requests.
+- **Offline export script (no CORS needed)**: zero-dependency script (Node.js 22+) that exports coordinates and the photo index to a local JSON file you can drop into the web app:
+
+```bash
+IMMICH_URL="http://192.168.1.10:2283" IMMICH_API_KEY="YOUR_KEY" \
+  node scripts/immich-export.mjs -o immich-footprint.json
+```
+
+- **Local isolation**: your Immich URL, optionally remembered API key, and city photo index are stored strictly in this browser (`localStorage` and `IndexedDB`). They are never included in share links or JSON backups, never exposed in view mode, and can be cleared in one click from the import dialog.
+
 ### Your data stays with you
 
-Your marks are saved only in your own browser and never uploaded. Before switching devices or clearing browser data, export a JSON backup, then import it to restore. All four language versions share the same data, links and backups.
+Your marks are saved only in your own browser and never uploaded. Before switching devices or clearing browser data, export a JSON backup, then import it to restore. All four language versions share the same data, links and backups. Immich settings and photo indexes also stay strictly local and are excluded from share links and backups.
 
 ## How the 370 cities are counted
 
@@ -111,11 +128,42 @@ A purely static site. Requires Node.js 22.12 or later:
 
 ```bash
 npm ci
-npm run dev      # http://localhost:5173/en/
-npm run build    # builds Chinese and every other language version
+npm run dev                  # http://localhost:5173/en/
+node tests/immich.test.mjs   # run Immich integration & i18n tests
+npm run build                # builds Chinese and every other language version
 ```
 
+`npm run dev` includes a serve-only local proxy (`/__immich_proxy`, excluded from production `dist/` builds) for testing Immich locally without CORS or mixed-content restrictions.
+
 Each language is built separately under its own folder (`/en/`, `/ja/`, `/ko/`), with its own fonts and label layout. Translations live in `i18n/<language>/`.
+
+## Self-hosted deployment (Docker / Nginx)
+
+[`.github/workflows/release-dist.yml`](.github/workflows/release-dist.yml) automatically runs tests, builds all four languages, and publishes `china-ex-city-dist.tar.gz` plus `.sha256` to GitHub Releases (`releases/latest`) on pushes to `main`, `v*` tags, or manual dispatch.
+
+No Node.js is required on the server — deploy or update in one command via [`deploy/install.sh`](deploy/install.sh):
+
+```bash
+# Docker mode (recommended, runs nginx:alpine) + same-origin Immich reverse proxy (no CORS)
+curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh \
+  | bash -s -- --docker -p 9000 --immich http://192.168.1.10:2283
+
+# Host Nginx mode (installs and configures Nginx automatically if missing)
+curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh \
+  | bash -s -- -p 9000 --immich http://192.168.1.10:2283
+```
+
+With `--immich`, Nginx forwards `/immich-api/api/` to that fixed upstream server and serves `/immich-proxy.json`, which the frontend auto-detects on open. You do not need to modify Immich or expose an open proxy. Re-run the same command to atomically update `dist/` to the latest release.
+
+| Option | Description |
+|---|---|
+| `-p, --port <port>` | Listening port (default `8088`) |
+| `-d, --dir <path>` | Install directory (default `/opt/china-ex-city`) |
+| `--docker` | Serve via `nginx:alpine` container (with optional `--image` / `--name`) |
+| `--immich <url>` | Configure fixed-upstream same-origin Immich reverse proxy (no CORS) |
+| `--mirror <prefix>` | GitHub download mirror prefix |
+| `--tarball <file>` | Offline install from a local `china-ex-city-dist.tar.gz` |
+| `--no-nginx` / `--force-nginx` / `--uninstall` | Static files only / overwrite existing Nginx config / uninstall |
 
 ## Credits
 

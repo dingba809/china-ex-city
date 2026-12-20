@@ -76,12 +76,29 @@
 - 軌跡ファイル：GPX、KML / KMZ、TCX、FIT、GeoJSON、NMEA、IGC、位置記録アプリの CSV
 - Google マップのタイムライン（スマホの Timeline.json、Google Takeout のロケーション履歴）、Fog of World（.fwss スナップショットや Sync フォルダ）
 - 圧縮ファイル（.zip、.gz）や複数ファイルもまとめて読み込めます
+- **Immich フォトライブラリ**：セルフホストの Immich サーバーから写真の GPS と撮影日時を直接取得するか、オフラインスクリプトで書き出した JSON をドラッグして読み込めます
 
 取り込む前にプレビューで、判定基準（ゆるめ / 標準 / 厳しめ）の切り替え、都市ごとのレベル変更、「詳細設定」でのしきい値や座標系の調整ができ、最後に「統合」か「上書き」を選びます。軌跡はブラウザの中だけで計算し、アップロードしません。保存するのは都市とレベルだけです。
 
+### Immich との連携
+
+- **API 取得と写真モード**：「インポート → Immich からインポート」でサーバー URL と API キー（`asset.read` 推奨、サムネイル用に `asset.view`、座標のみなら `map.read` でも可）を入力します。3 段階の自動フォールバック（月別タイムライン → メタデータ検索 → マップマーカー）で位置情報付き写真を取得し、期間・アーカイブ・パートナー共有の絞り込みや、疎な写真データ向けの「写真モード」判定基準（撮影日数・期間・1 日内の時間幅）で都市レベルを評価します。
+- **地図から写真を開く**：取り込み後は、省の画面上部のボタン、都市一覧の写真インジケーター、都市選択ダイアログから各省・都市の写真ダイアログを開けます。表示は 3 段階で自動切り替えされます：
+  1. 取得した実データの `city`/`state` タグ（未取得時は英語地名にフォールバック）を使った Immich 検索リンク（`/search?query=...`）；
+  2. `asset.view` 権限つきの API キーが保存済みで接続できる場合は、遅延読み込みのサムネイル一覧；
+  3. キー未保存・権限不足・CORS 制限時は、撮影日ごとにまとめた `/photos/{id}` 直リンク一覧へ自動フォールバック。
+- **オフライン書き出しスクリプト（CORS 設定不要）**：外部依存ゼロ（Node.js 22+）。座標と写真インデックスを JSON に書き出してブラウザへドラッグ＆ドロップできます：
+
+```bash
+IMMICH_URL="http://192.168.1.10:2283" IMMICH_API_KEY="YOUR_KEY" \
+  node scripts/immich-export.mjs -o immich-footprint.json
+```
+
+- **ローカル分離**：Immich のサーバー URL、任意で保存する API キー、都市別の写真インデックスはこのブラウザの `localStorage` と `IndexedDB` にのみ保存されます。共有リンクや JSON バックアップには含まれず、閲覧モードにも表示されません。インポート画面からいつでも一括削除できます。
+
 ### データの保存
 
-マークしたデータはあなたのブラウザにだけ保存され、サーバーには送られません。端末を変える前やブラウザのデータを消す前に、JSON ファイルにエクスポートしておけば、あとでインポートして元に戻せます。中国語・英語・日本語・韓国語の 4 つの版はデータ、リンク、バックアップがすべて共通です。
+マークしたデータはあなたのブラウザにだけ保存され、サーバーには送られません。端末を変える前やブラウザのデータを消す前に、JSON ファイルにエクスポートしておけば、あとでインポートして元に戻せます。中国語・英語・日本語・韓国語の 4 つの版はデータ、リンク、バックアップがすべて共通です。Immich の設定と写真インデックスもこのブラウザ内のみに保存され、共有リンクやバックアップには含まれません。
 
 ## 370 都市の数え方
 
@@ -111,11 +128,42 @@
 
 ```bash
 npm ci
-npm run dev      # http://localhost:5173/ja/
-npm run build    # 中国語版とすべての言語版をビルド
+npm run dev                  # http://localhost:5173/ja/
+node tests/immich.test.mjs   # Immich 連携・多言語チェックのテストを実行
+npm run build                # 中国語版とすべての言語版をビルド
 ```
 
+`npm run dev` には開発時のみ有効なローカルプロキシ（`/__immich_proxy`、本番 `dist/` には含まれません）があり、CORS や LAN 内 HTTP の制約なしで Immich 連携をテストできます。
+
 言語ごとに別のフォルダー（`/en/`、`/ja/`、`/ko/`）へ個別にビルドされ、フォントやラベルの配置もそれぞれ専用です。翻訳は `i18n/<言語>/` にあります。
+
+## セルフホスト配置（Docker / Nginx）
+
+[`.github/workflows/release-dist.yml`](.github/workflows/release-dist.yml) が `main` へのプッシュ・`v*` タグ・手動実行時にテストと 4 言語ビルドを自動で行い、`china-ex-city-dist.tar.gz` と `.sha256` を GitHub Releases（`releases/latest`）へ公開します。
+
+サーバーに Node.js は不要です。[`deploy/install.sh`](deploy/install.sh) でワンコマンド配置・更新できます：
+
+```bash
+# Docker モード（推奨：nginx:alpine コンテナを起動）+ 同一オリジン Immich 逆プロキシ（CORS 不要）
+curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh \
+  | bash -s -- --docker -p 9000 --immich http://192.168.1.10:2283
+
+# ホスト Nginx モード（未導入の場合は自動インストール・設定）
+curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh \
+  | bash -s -- -p 9000 --immich http://192.168.1.10:2283
+```
+
+`--immich` を指定すると、Nginx が `/immich-api/api/` を指定した固定の Immich サーバーへ中継し、`/immich-proxy.json` を配信します。フロントエンドが起動時に自動検出して有効化するため、Immich 側の変更やオープンプロキシ化は不要です。同じコマンドを再実行すると `dist/` が最新リリースへアトミックに更新されます。
+
+| オプション | 説明 |
+|---|---|
+| `-p, --port <ポート>` | 待受ポート（既定 `8088`） |
+| `-d, --dir <パス>` | インストール先（既定 `/opt/china-ex-city`） |
+| `--docker` | `nginx:alpine` コンテナで配信（`--image` / `--name` 指定可） |
+| `--immich <URL>` | 固定上流の同一オリジン Immich 逆プロキシを設定（CORS 不要） |
+| `--mirror <プレフィックス>` | GitHub ダウンロードミラーのプレフィックス |
+| `--tarball <ファイル>` | ローカルの `china-ex-city-dist.tar.gz` でオフライン配置 |
+| `--no-nginx` / `--force-nginx` / `--uninstall` | 静的ファイルのみ配置 / 既存 Nginx 設定を上書き / アンインストール |
 
 ## クレジット
 

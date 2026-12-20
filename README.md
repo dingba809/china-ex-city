@@ -74,12 +74,29 @@
 - 轨迹文件：GPX、KML / KMZ、TCX、FIT、GeoJSON、NMEA、IGC，以及一生足迹等 App 导出的 CSV
 - Google 地图时间轴（手机导出的 Timeline.json、Google Takeout 位置记录）、世界迷雾（.fwss 快照或同步文件夹）
 - 压缩包（.zip、.gz）和多个文件可以一次导入
+- **Immich 相册**：直连自建 Immich 服务器拉取照片 GPS 与拍摄时间，或拖入离线脚本导出的 JSON
 
 导入前先预览：可以切换宽松 / 标准 / 严格三档标准、逐个改城市等级、在"自定义参数"里调门槛和坐标系，再选择合并或替换。轨迹只在浏览器里计算，不上传，导入后只保存城市和等级。
 
+### Immich 相册联动
+
+- **API 拉取与照片模式**：在「导入 → 从 Immich 相册导入」中填写服务器地址与 API Key（推荐 `asset.read` + 可选 `asset.view`，或仅 `map.read` 极速拉取坐标），采用三级自适应策略（按月时间线 → 元数据搜索 → 地图坐标）读取带 GPS 照片，支持日期范围、归档与伴侣共享照片筛选，并用专为离散照片设计的「照片模式」参数（拍摄天数、日期跨度、单日跨度）评估城市等级。
+- **地图区域联动查看照片**：导入后，在省视图顶部（「本省 Immich 照片」）、城市列表照片标记点及城市弹窗里均可一键打开对应省/市的照片弹窗，三层自适应展示：
+  1. 顶部提供基于真实采集 `city`/`state` 标签（缺失时回退英文地名）的 Immich 搜索直达入口（`/search?query=...`）；
+  2. 已保存具备 `asset.view` 权限的 API Key 且接口可达时，弹窗内懒加载展示缩略图墙；
+  3. 无 Key / 缺权限或跨域受阻时，自动降级为按拍摄日期分组的 `/photos/{id}` 原图直达链接列表。
+- **离线导出脚本（无需配置 CORS）**：零第三方依赖（Node.js 22+），可将坐标与照片索引导出为本地 JSON 后拖入网页导入：
+
+```bash
+IMMICH_URL="http://192.168.1.10:2283" IMMICH_API_KEY="YOUR_KEY" \
+  node scripts/immich-export.mjs -o immich-footprint.json
+```
+
+- **本地隔离**：Immich 服务器地址、可选记住的 API Key 与城市照片索引仅保存在本机浏览器的 `localStorage` 与 `IndexedDB` 中，不写入分享链接和 JSON 备份，也不会在查看模式中暴露；可随时在导入界面一键清除。
+
 ### 数据保存
 
-标记数据只保存在你自己的浏览器里，不上传任何服务器。换设备或清理浏览器数据前，可以先导出为 JSON 文件备份，之后再导入恢复。
+标记数据只保存在你自己的浏览器里，不上传任何服务器。换设备或清理浏览器数据前，可以先导出为 JSON 文件备份，之后再导入恢复。Immich 配置与照片索引同样只保存在本机，不会随分享链接或备份文件导出。
 
 ## 370 座城市是怎么算的
 
@@ -109,8 +126,39 @@
 ```bash
 npm ci
 npm run dev
+node tests/immich.test.mjs   # 运行 Immich 集成与多语言完整性测试
 npm run build
 ```
+
+`npm run dev` 内置仅在开发模式生效的本地代理 `/__immich_proxy`（不会打进生产 `dist/` 产物），方便本地测试 Immich 时绕过 CORS 或内网 HTTP 限制。
+
+## 自托管部署（Docker / Nginx）
+
+[`.github/workflows/release-dist.yml`](.github/workflows/release-dist.yml) 会在每次推送到 `main`、`v*` 标签或手动触发时自动运行测试、构建四语静态站点，并将 `china-ex-city-dist.tar.gz` 与 `.sha256` 发布到 GitHub Releases（`releases/latest`）。
+
+服务器无需安装 Node.js，直接用 [`deploy/install.sh`](deploy/install.sh) 一键部署或更新：
+
+```bash
+# Docker 模式（推荐，自动运行 nginx:alpine 容器）+ 同源 Immich 反代（免配 CORS）
+curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh \
+  | bash -s -- --docker -p 9000 --immich http://192.168.1.10:2283
+
+# 宿主机 Nginx 模式（未安装 Nginx 时自动安装并配置）
+curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh \
+  | bash -s -- -p 9000 --immich http://192.168.1.10:2283
+```
+
+传入 `--immich` 后，Nginx 会将 `/immich-api/api/` 固定转发到指定 Immich 服务器并提供 `/immich-proxy.json`；前端打开时会自动识别并默认启用同源反代，无需改动 Immich 服务，也不会开放任意目标代理。再次执行同一条命令即可原子更新 `dist/` 到最新 Release。
+
+| 参数 | 说明 |
+|---|---|
+| `-p, --port <端口>` | 监听端口（默认 `8088`） |
+| `-d, --dir <路径>` | 安装目录（默认 `/opt/china-ex-city`） |
+| `--docker` | 使用 `nginx:alpine` 容器托管（可配合 `--image` / `--name`） |
+| `--immich <地址>` | 配置固定上游同源 Immich 反代，免配 CORS |
+| `--mirror <前缀>` | GitHub 下载镜像前缀 |
+| `--tarball <文件>` | 使用本地已下载的 `china-ex-city-dist.tar.gz` 离线安装 |
+| `--no-nginx` / `--force-nginx` / `--uninstall` | 仅部署静态文件 / 覆盖已有 Nginx 配置 / 卸载 |
 
 ## 其他
 
