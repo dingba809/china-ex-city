@@ -12,6 +12,8 @@ FORCE_NGINX="${FORCE_NGINX:-0}"
 USE_DOCKER="${USE_DOCKER:-0}"
 NGINX_IMAGE="${NGINX_IMAGE:-nginx:alpine}"
 CONTAINER_NAME="${CONTAINER_NAME:-china-ex-city}"
+IMMICH_URL="${IMMICH_URL:-}"
+IMMICH_UPSTREAM=""
 UNINSTALL=0
 
 usage() {
@@ -30,17 +32,18 @@ china-ex-city 一键安装 / 更新脚本（下载 GitHub Release 静态产物�
       --docker           使用 Docker 运行 nginx:alpine 容器托管（免装宿主机 Nginx）
       --image <镜像>     配合 --docker 指定镜像（默认: nginx:alpine）
       --name <容器名>    配合 --docker 指定容器名（默认: china-ex-city）
+      --immich <地址>    配置同源 Immich 反向代理免 CORS（如: http://192.168.0.248:2283）
       --no-nginx         仅部署静态文件到 <路径>/dist，不安装或修改 Nginx
       --force-nginx      覆盖已存在的 china-ex-city Nginx 站点配置
       --uninstall        卸载安装目录及本脚本创建的 Nginx 配置 / 容器
   -h, --help             显示帮助信息
 
 环境变量:
-  INSTALL_DIR, PORT, RELEASE_TAG, GH_MIRROR, LOCAL_TARBALL, SKIP_NGINX, FORCE_NGINX, USE_DOCKER, NGINX_IMAGE, CONTAINER_NAME
+  INSTALL_DIR, PORT, RELEASE_TAG, GH_MIRROR, LOCAL_TARBALL, SKIP_NGINX, FORCE_NGINX, USE_DOCKER, NGINX_IMAGE, CONTAINER_NAME, IMMICH_URL
 
 示例:
   curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh | bash
-  curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh | bash -s -- --docker -p 9000
+  curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh | bash -s -- --docker -p 9000 --immich http://192.168.0.248:2283
   curl -fsSL https://raw.githubusercontent.com/dingba809/china-ex-city/main/deploy/install.sh | bash -s -- -p 9000
   bash deploy/install.sh --tarball /tmp/china-ex-city-dist.tar.gz
 EOF
@@ -100,6 +103,12 @@ while [ "$#" -gt 0 ]; do
       CONTAINER_NAME="$2"
       shift 2
       ;;
+    --immich)
+      [ "$#" -ge 2 ] || die "$1 需要一个 Immich 地址参数"
+      IMMICH_URL="$2"
+      FORCE_NGINX=1
+      shift 2
+      ;;
     --no-nginx)
       SKIP_NGINX=1
       shift
@@ -125,6 +134,20 @@ done
 # 校验 PORT（1..65535 的纯整数）
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
   die "无效端口: ${PORT}（必须是 1-65535 之间的整数）"
+fi
+
+# 校验并规范化 IMMICH_URL（若提供则强制更新 Nginx 配置写入反代）
+if [ -n "$IMMICH_URL" ]; then
+  FORCE_NGINX=1
+  IMMICH_URL="$(printf '%s' "$IMMICH_URL" | sed -E 's#/+$##; s#/[Aa][Pp][Ii]$##')"
+  if ! [[ "$IMMICH_URL" =~ ^https?://[A-Za-z0-9._:@\[\]-]+(/[A-Za-z0-9._~/-]*)?$ ]]; then
+    die "无效的 Immich 地址: ${IMMICH_URL}（需以 http:// 或 https:// 开头，例如 http://192.168.0.248:2283）"
+  fi
+  IMMICH_UPSTREAM="$IMMICH_URL"
+  if [ "$USE_DOCKER" = "1" ] && [[ "$IMMICH_UPSTREAM" =~ ^(https?://)(127\.0\.0\.1|localhost)(:[0-9]+)?(/.*)?$ ]]; then
+    IMMICH_UPSTREAM="${BASH_REMATCH[1]}host.docker.internal${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
+    warn "Docker 模式下已将反代上游自动转换为 ${IMMICH_UPSTREAM}；浏览器点击跳转照片建议使用局域网 IP（如 http://192.168.0.248:2283）"
+  fi
 fi
 
 # 校验并规范化 INSTALL_DIR
@@ -235,6 +258,30 @@ server {
         expires 1y;
         add_header Cache-Control "public, immutable";
     }
+NGINX
+  if [ -n "$IMMICH_URL" ]; then
+    cat <<NGINX
+
+    location = /immich-proxy.json {
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+        return 200 '{"proxyBase":"/immich-api","url":"${IMMICH_URL}"}';
+    }
+
+    location /immich-api/api/ {
+        proxy_pass ${IMMICH_UPSTREAM}/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$proxy_host;
+        proxy_set_header x-immich-target "";
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_ssl_server_name on;
+        proxy_read_timeout 120s;
+    }
+NGINX
+  fi
+  cat <<NGINX
 
     location / {
         try_files \$uri \$uri/ =404;
@@ -357,6 +404,7 @@ if [ "$USE_DOCKER" = "1" ]; then
   run_docker run -d \
     --name "$CONTAINER_NAME" \
     --restart unless-stopped \
+    --add-host=host.docker.internal:host-gateway \
     -p "${PORT}:80" \
     -v "${INSTALL_DIR}:/srv/china-ex-city:ro" \
     -v "${DOCKER_CONF}:/etc/nginx/conf.d/default.conf:ro" \
@@ -435,17 +483,23 @@ echo "========================================"
 echo " china-ex-city 部署完成"
 echo "========================================"
 echo " 静态目录: ${INSTALL_DIR}/dist"
+IMMICH_ARG=""
+if [ -n "$IMMICH_URL" ]; then
+  IMMICH_ARG=" --immich ${IMMICH_URL}"
+fi
 if [ "$USE_DOCKER" = "1" ]; then
   echo " Docker 容器: ${CONTAINER_NAME} (${NGINX_IMAGE})"
   echo " Nginx 配置: ${NGINX_CONF}"
+  [ -n "$IMMICH_URL" ] && echo " Immich 反代: /immich-api -> ${IMMICH_UPSTREAM}"
   echo " 访问地址: http://${HOST_IP}:${ACTIVE_PORT}/"
   echo " 英文版:   http://${HOST_IP}:${ACTIVE_PORT}/en/"
-  echo " 更新命令: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/deploy/install.sh | bash -s -- --docker -p ${ACTIVE_PORT}"
+  echo " 更新命令: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/deploy/install.sh | bash -s -- --docker -p ${ACTIVE_PORT}${IMMICH_ARG}"
 elif [ "$SKIP_NGINX" = "0" ] && [ -n "$NGINX_CONF" ]; then
   echo " Nginx 配置: ${NGINX_CONF}"
+  [ -n "$IMMICH_URL" ] && echo " Immich 反代: /immich-api -> ${IMMICH_UPSTREAM}"
   echo " 访问地址: http://${HOST_IP}:${ACTIVE_PORT}/"
   echo " 英文版:   http://${HOST_IP}:${ACTIVE_PORT}/en/"
-  echo " 更新命令: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/deploy/install.sh | bash"
+  echo " 更新命令: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/deploy/install.sh | bash -s -- -p ${ACTIVE_PORT}${IMMICH_ARG}"
 else
   echo " 更新命令: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/deploy/install.sh | bash"
 fi

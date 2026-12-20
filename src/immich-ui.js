@@ -4,7 +4,7 @@ import { esc } from './dom.js';
 import { t, num } from './i18n.js';
 import { toast } from './toast.js';
 import {
-  getImmichConfig, saveImmichConfig, getImmichSummary, clearAllImmich, safeHttpUrl,
+  getImmichConfig, saveImmichConfig, getImmichSummary, clearAllImmich, safeHttpUrl, detectServerProxy,
 } from './immich-store.js';
 import {
   normalizeBaseUrl, isMixedContent, testImmichConnection, fetchImmichAssets,
@@ -15,6 +15,7 @@ const DEV_PROXY_PATH = IS_DEV ? '/__immich_proxy' : '';
 
 let controller = null;
 let ctx = null;
+let serverProxy = null;
 
 export const cancel = () => {
   controller?.abort();
@@ -84,8 +85,14 @@ const strategyLabel = s => ({
 
 const render = root => {
   const cfg = getImmichConfig();
+  const effectiveUrl = cfg.url || serverProxy?.url || '';
   const sum = getImmichSummary();
   const cachedCities = sum ? Object.keys(sum.cities).length : 0;
+  const proxyCheckHtml = IS_DEV
+    ? `<label class="im-check"><input id="im-proxy" type="checkbox"${cfg.useDevProxy ? ' checked' : ''}><span>${esc(t('通过本地开发代理转发（免配 CORS / 支持内网 HTTP）'))}</span></label>`
+    : (serverProxy
+      ? `<label class="im-check"><input id="im-proxy" type="checkbox"${cfg.useServerProxy ? ' checked' : ''}><span>${esc(serverProxy.url ? t('通过本站点反代转发（免配 CORS：{0}）', serverProxy.url) : t('通过本站点反代转发（免配 CORS）'))}</span></label>`
+      : '');
 
   root.innerHTML = `
     <div class="immich-form">
@@ -96,7 +103,7 @@ const render = root => {
       <p class="im-lead">${esc(t('连接你自己的 Immich 服务器读取照片 GPS 与拍摄时间，数据只在浏览器里计算。'))}</p>
       <label class="im-field">
         <span>${esc(t('服务器地址'))}</span>
-        <input id="im-url" type="url" placeholder="https://immich.example.com" autocomplete="url" spellcheck="false" value="${esc(cfg.url)}">
+        <input id="im-url" type="url" placeholder="https://immich.example.com" autocomplete="url" spellcheck="false" value="${esc(effectiveUrl)}">
       </label>
       <label class="im-field">
         <span>${esc(t('API Key'))}<small>${esc(t('需要 asset.read（可选 asset.view 加载缩略图，或仅 map.read 快速拉取）'))}</small></span>
@@ -107,7 +114,7 @@ const render = root => {
       </label>
       <div class="im-checks">
         <label class="im-check"><input id="im-remember" type="checkbox"${cfg.rememberKey ? ' checked' : ''}><span>${esc(t('在本机记住配置与 API Key'))}</span></label>
-        ${IS_DEV ? `<label class="im-check"><input id="im-proxy" type="checkbox"${cfg.useDevProxy ? ' checked' : ''}><span>${esc(t('通过本地开发代理转发（免配 CORS / 支持内网 HTTP）'))}</span></label>` : ''}
+        ${proxyCheckHtml}
       </div>
       <details class="im-opts">
         <summary>${esc(t('筛选选项'))}</summary>
@@ -143,7 +150,7 @@ const render = root => {
           <div class="im-code-head"><b>Caddy</b><button type="button" class="im-link-btn" data-copy="caddy">${esc(t('复制'))}</button></div>
           <pre class="im-code">${esc(caddySnippet())}</pre>
           <div class="im-code-head"><b>${esc(t('离线导出脚本（无需 CORS）'))}</b><button type="button" class="im-link-btn" data-copy="cli">${esc(t('复制'))}</button></div>
-          <pre class="im-code" data-cli>${esc(cliSnippet(cfg.url))}</pre>
+          <pre class="im-code" data-cli>${esc(cliSnippet(effectiveUrl))}</pre>
         </div>
       </details>
     </div>`;
@@ -173,12 +180,14 @@ const render = root => {
     const baseUrl = normalizeBaseUrl(urlInput.value);
     const apiKey = keyInput.value.trim();
     const useDevProxy = IS_DEV && Boolean(proxyInput?.checked);
+    const useServerProxy = !IS_DEV && Boolean(serverProxy && proxyInput?.checked);
     return {
       baseUrl,
       apiKey,
       rememberKey: remInput.checked,
       useDevProxy,
-      proxyBase: useDevProxy ? DEV_PROXY_PATH : '',
+      useServerProxy,
+      proxyBase: useDevProxy ? DEV_PROXY_PATH : (useServerProxy ? serverProxy.proxyBase : ''),
       includeArchived: archInput.checked,
       withPartners: partInput.checked,
       after: afterInput.value,
@@ -187,14 +196,16 @@ const render = root => {
     };
   };
   const persistForm = f => {
-    saveImmichConfig({
+    const patch = {
       url: f.baseUrl,
       apiKey: f.apiKey,
       rememberKey: f.rememberKey,
       useDevProxy: f.useDevProxy,
       includeArchived: f.includeArchived,
       withPartners: f.withPartners,
-    });
+    };
+    if (!IS_DEV && serverProxy) patch.useServerProxy = f.useServerProxy;
+    saveImmichConfig(patch);
   };
 
   urlInput.addEventListener('input', () => {
@@ -333,10 +344,17 @@ const render = root => {
   });
 };
 
-export const open = handlers => {
+export const open = async handlers => {
   ctx = handlers;
   const root = ctx.dialog.querySelector('.imp-step[data-step="immich"]');
+  if (!IS_DEV) {
+    serverProxy = await detectServerProxy();
+    if (!ctx?.dialog?.open) return;
+  }
   render(root);
   ctx.step('immich');
-  root.querySelector('#im-url')?.focus();
+  const urlEl = root.querySelector('#im-url');
+  const keyEl = root.querySelector('#im-key');
+  if (urlEl?.value && !keyEl?.value) keyEl?.focus();
+  else urlEl?.focus();
 };

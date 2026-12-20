@@ -9,7 +9,7 @@ import { esc } from './dom.js';
 import { t, num } from './i18n.js';
 import {
   getImmichConfig, getImmichEffectiveUrl, getImmichCitySummary, getImmichSummary,
-  getImmichCityAssets, getImmichProvinceAssets, immichPhotoUrl, immichSearchUrl,
+  getImmichCityAssets, getImmichProvinceAssets, immichPhotoUrl, immichSearchUrl, detectServerProxy,
 } from './immich-store.js';
 import { fetchImmichThumbnail } from './track/immich.js';
 
@@ -212,13 +212,15 @@ const renderBody = () => {
   if (thumbMode) observeImages(body);
 };
 
-const openDialog = ({ title, subtitle, chips, assets, baseUrl, showCityName }) => {
+const openDialog = ({ title, subtitle, chips, assets, baseUrl, showCityName, serverProxy = null }) => {
   if (!dialog || viewing) return;
   bindOnce();
   cleanup();
 
   const cfg = getImmichConfig();
-  const useProxy = IS_DEV && cfg.useDevProxy;
+  const proxyBase = IS_DEV
+    ? (cfg.useDevProxy ? DEV_PROXY_PATH : '')
+    : (serverProxy && cfg.useServerProxy ? serverProxy.proxyBase : '');
   const canThumb = Boolean(baseUrl && cfg.apiKey && assets.length > 0);
   thumbMode = canThumb;
   fallbackMsg = !baseUrl && assets.length > 0
@@ -233,7 +235,7 @@ const openDialog = ({ title, subtitle, chips, assets, baseUrl, showCityName }) =
     showCityName,
     shown: PAGE_SIZE,
     thumbCache: new Map(),
-    reqCfg: { baseUrl, apiKey: cfg.apiKey, proxyBase: useProxy ? DEV_PROXY_PATH : '' },
+    reqCfg: { baseUrl, apiKey: cfg.apiKey, proxyBase },
   };
 
   const chipsHtml = baseUrl && chips.length
@@ -278,7 +280,8 @@ export const openCityPhotos = async code => {
   if (viewing) return;
   const u = unitByCode.get(code);
   if (!u) return;
-  const baseUrl = getImmichEffectiveUrl();
+  const serverProxy = IS_DEV ? null : await detectServerProxy();
+  const baseUrl = getImmichEffectiveUrl() || serverProxy?.url || '';
   const sum = getImmichCitySummary(code);
   const assets = sum?.count ? await getImmichCityAssets(code) : [];
 
@@ -300,6 +303,7 @@ export const openCityPhotos = async code => {
     assets,
     baseUrl,
     showCityName: false,
+    serverProxy,
   });
 };
 
@@ -307,7 +311,8 @@ export const openProvincePhotos = async provCode => {
   if (viewing) return;
   const p = provinceByCode.get(provCode);
   if (!p) return;
-  const baseUrl = getImmichEffectiveUrl();
+  const serverProxy = IS_DEV ? null : await detectServerProxy();
+  const baseUrl = getImmichEffectiveUrl() || serverProxy?.url || '';
   const unitCodes = unitsOf(provCode).map(u => u.code);
   const assets = await getImmichProvinceAssets(unitCodes);
   const allSum = getImmichSummary();
@@ -341,5 +346,6 @@ export const openProvincePhotos = async provCode => {
     assets,
     baseUrl,
     showCityName: true,
+    serverProxy,
   });
 };

@@ -365,6 +365,8 @@ export default {
   '隐藏': 'Hide',
   '在本机记住配置与 API Key': 'Remember URL & API Key in this browser',
   '通过本地开发代理转发（免配 CORS / 支持内网 HTTP）': 'Use local dev proxy (bypasses CORS / supports LAN HTTP)',
+  '通过本站点反代转发（免配 CORS：{0}）': "Use this site's reverse proxy (bypasses CORS: {0})",
+  '通过本站点反代转发（免配 CORS）': "Use this site's reverse proxy (bypasses CORS)",
   '筛选选项': 'Filter options',
   '开始日期': 'Start date',
   '结束日期': 'End date',

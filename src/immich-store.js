@@ -48,9 +48,37 @@ const defaultConfig = () => ({
   apiKey: '',
   rememberKey: true,
   useDevProxy: IS_DEV,
+  useServerProxy: true,
   withPartners: false,
   includeArchived: false,
 });
+
+let serverProxyPromise = null;
+
+export const detectServerProxy = () => {
+  if (IS_DEV || viewing || typeof fetch !== 'function') return Promise.resolve(null);
+  if (!serverProxyPromise) {
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(1500)
+      : undefined;
+    serverProxyPromise = fetch('/immich-proxy.json', {
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal,
+    })
+      .then(async res => {
+        if (!res.ok) return null;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('json')) return null;
+        const data = await res.json();
+        const proxyBase = typeof data?.proxyBase === 'string' ? data.proxyBase.trim().replace(/\/+$/, '') : '';
+        if (!proxyBase || !proxyBase.startsWith('/') || proxyBase.startsWith('//')) return null;
+        return { proxyBase, url: safeHttpUrl(data?.url) };
+      })
+      .catch(() => null);
+  }
+  return serverProxyPromise;
+};
 
 const readJson = (key, fallback) => {
   try {
@@ -96,6 +124,7 @@ export const getImmichConfig = () => {
     apiKey: sessionApiKey || savedKey,
     rememberKey,
     useDevProxy: IS_DEV ? (typeof saved.useDevProxy === 'boolean' ? saved.useDevProxy : true) : false,
+    useServerProxy: typeof saved.useServerProxy === 'boolean' ? saved.useServerProxy : true,
     withPartners: Boolean(saved.withPartners),
     includeArchived: Boolean(saved.includeArchived),
   };
@@ -109,6 +138,7 @@ export const saveImmichConfig = patch => {
     apiKey: 'apiKey' in patch ? String(patch.apiKey ?? '').trim() : cur.apiKey,
     rememberKey: 'rememberKey' in patch ? Boolean(patch.rememberKey) : cur.rememberKey,
     useDevProxy: IS_DEV && 'useDevProxy' in patch ? Boolean(patch.useDevProxy) : cur.useDevProxy,
+    useServerProxy: 'useServerProxy' in patch ? Boolean(patch.useServerProxy) : cur.useServerProxy,
     withPartners: 'withPartners' in patch ? Boolean(patch.withPartners) : cur.withPartners,
     includeArchived: 'includeArchived' in patch ? Boolean(patch.includeArchived) : cur.includeArchived,
   };
@@ -118,6 +148,7 @@ export const saveImmichConfig = patch => {
     apiKey: next.rememberKey ? next.apiKey : '',
     rememberKey: next.rememberKey,
     useDevProxy: next.useDevProxy,
+    useServerProxy: next.useServerProxy,
     withPartners: next.withPartners,
     includeArchived: next.includeArchived,
   });
